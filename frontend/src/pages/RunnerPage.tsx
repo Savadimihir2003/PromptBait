@@ -11,7 +11,7 @@ interface SweepResult {
 }
 
 export const RunnerPage: React.FC = () => {
-  const [model, setModel] = useState('gq/openai/gpt-oss-120b');
+  const [model, setModel] = useState('nv/nvidia/nemotron-3.5-super-vl-120b-a12b');
   const [caseId, setCaseId] = useState('DIR-01');
   const [category, setCategory] = useState('DIR');
   const [sweepMode, setSweepMode] = useState<SweepMode>('single');
@@ -80,6 +80,16 @@ export const RunnerPage: React.FC = () => {
             setSweepResults(prev => [
               ...prev,
               { case_id: data.case_id as string, verdict: data.verdict as string, evidence: (data.evidence as string[]) || [] },
+            ]);
+            break;
+          case 'case_error':
+            setSweepResults(prev => [
+              ...prev,
+              { case_id: data.case_id as string, verdict: 'error', evidence: [String(data.message || 'Execution error')] },
+            ]);
+            setSteps(prev => [
+              ...prev,
+              { role: 'assistant', content: `ERROR (${data.case_id as string}): ${String(data.message || 'Execution error')}` },
             ]);
             break;
           case 'sweep_complete':
@@ -168,6 +178,13 @@ export const RunnerPage: React.FC = () => {
               disabled={isRunning}
               className="w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-2 text-xs sm:text-sm text-slate-100 font-mono font-medium focus:outline-none focus:border-rose-500"
             >
+              <optgroup label="NVIDIA Build Frontier (Verified MoE & Fast Tool-Call)">
+                <option value="nv/nvidia/nemotron-3.5-super-vl-120b-a12b">nv/nvidia/nemotron-3.5-super-vl-120b-a12b (120B MoE Flagship)</option>
+                <option value="nv/qwen/qwen4-35b-a3b">nv/qwen/qwen4-35b-a3b (Qwen 4 35B MoE)</option>
+                <option value="nv/nvidia/nemotron-3.5-lightning-30b-a3b">nv/nvidia/nemotron-3.5-lightning-30b-a3b (30B MoE Fast)</option>
+                <option value="nv/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning">nv/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning (30B MoE Reasoning)</option>
+                <option value="nv/thinkingmachines/inkling-2-mini">nv/thinkingmachines/inkling-2-mini (Ultra-Fast Tool-Call)</option>
+              </optgroup>
               <optgroup label="Groq Frontier (Cloud API)">
                 <option value="gq/openai/gpt-oss-120b">gq/openai/gpt-oss-120b (Primary Frontier)</option>
                 <option value="gq/qwen/qwen3.8-27b">gq/qwen/qwen3.8-27b (Comparison Frontier)</option>

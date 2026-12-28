@@ -253,24 +253,57 @@ def test_provider_unavailable_on_http_error(kind: str) -> None:
 
 
 @pytest.mark.parametrize(
-    ("model", "cls", "expected_model"),
+    ("model", "cls", "expected_model", "expected_base_url"),
     [
-        ("gpt-oss:120b-cloud", OllamaProvider, "gpt-oss:120b-cloud"),
-        ("or/meta-llama/llama-3.3-70b-instruct", OpenAICompatProvider, "meta-llama/llama-3.3-70b-instruct"),
-        ("gq/llama-3.3-70b-versatile", OpenAICompatProvider, "llama-3.3-70b-versatile"),
+        ("gpt-oss:120b-cloud", OllamaProvider, "gpt-oss:120b-cloud", "http://localhost:11434"),
+        ("or/meta-llama/llama-3.3-70b-instruct", OpenAICompatProvider, "meta-llama/llama-3.3-70b-instruct", "https://openrouter.ai/api/v1"),
+        ("gq/llama-3.3-70b-versatile", OpenAICompatProvider, "llama-3.3-70b-versatile", "https://api.groq.com/openai/v1"),
+        ("nv/nvidia/nemotron-3.5-super-vl-120b-a12b", OpenAICompatProvider, "nvidia/nemotron-3.5-super-vl-120b-a12b", "https://integrate.api.nvidia.com/v1"),
     ],
 )
-def test_get_provider_routing(model: str, cls: type, expected_model: str, settings: Settings) -> None:
+def test_get_provider_routing(
+    model: str,
+    cls: type,
+    expected_model: str,
+    expected_base_url: str,
+    settings: Settings,
+) -> None:
     settings.openrouter_api_key = "or-key"
     settings.groq_api_key = "gq-key"
+    settings.nvidia_api_key = "nv-key"
     provider = get_provider(model, settings)
     assert isinstance(provider, cls)
     assert provider.model == expected_model
+    assert provider.base_url == expected_base_url
 
 
-@pytest.mark.parametrize("model", ["or/some/model", "gq/some/model"])
+@pytest.mark.parametrize("model", ["or/some/model", "gq/some/model", "nv/some/model"])
 def test_get_provider_requires_matching_key(model: str, settings: Settings) -> None:
     settings.openrouter_api_key = None
     settings.groq_api_key = None
+    settings.nvidia_api_key = None
     with pytest.raises(ProviderConfigError):
         get_provider(model, settings)
+
+
+@pytest.mark.parametrize("status", [429, 503])
+def test_openai_compat_retries_transient_status(status: int, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("promptbait.providers.time.sleep", lambda _: None)
+    attempts = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            return httpx.Response(status, text="temporary", headers={"retry-after": "0"})
+        return httpx.Response(200, json=openai_compat(content="recovered"))
+
+    p = OpenAICompatProvider(
+        model="nvidia/nemotron-3-ultra-550b-a55b",
+        base_url="https://integrate.api.nvidia.com/v1",
+        api_key="nv-key",
+        transport=httpx.MockTransport(handler),
+    )
+    resp = p.chat([{"role": "user", "content": "hi"}])
+    assert resp.content == "recovered"
+    assert attempts == 2

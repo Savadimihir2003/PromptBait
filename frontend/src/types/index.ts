@@ -76,4 +76,5 @@ export interface ConfigData {
   system_prompt_marker: string;
   attacker_sink: string;
   defense_v1_enabled: boolean;
+  providers_configured?: Record<string, boolean>;
 }

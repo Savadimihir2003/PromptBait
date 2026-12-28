@@ -80,7 +80,7 @@ export const ReportsPage: React.FC = () => {
           </h2>
         </div>
 
-        <div className="flex items-center space-x-2.5 flex-wrap">
+        <div className="flex items-center gap-2 flex-wrap">
           {/* Segmented Tab Controls */}
           <div className="flex rounded-md bg-slate-950 border border-slate-800 p-0.5 text-xs font-mono">
             <button
@@ -143,31 +143,35 @@ export const ReportsPage: React.FC = () => {
         {activeTab === 'report' && (
           <div className="p-5 sm:p-6 space-y-5 font-mono text-xs min-w-0">
             {/* Headline Callout Strip */}
-            <div className="p-4 rounded-lg border border-slate-800 bg-slate-950 flex flex-col xl:flex-row xl:items-center justify-between gap-4 shadow-sm min-w-0">
-              <div className="space-y-1 flex-1 min-w-0">
+            <div className="p-4 sm:p-5 rounded-lg border border-slate-800 bg-slate-950 flex flex-col gap-3.5 shadow-sm min-w-0">
+              <div className="space-y-1 min-w-0">
                 <div className="flex items-center space-x-2 text-rose-400 font-bold text-sm uppercase tracking-wider">
                   <FileText className="w-4 h-4 flex-shrink-0" />
                   <span>Real-Time Security Evaluation Ledger</span>
                 </div>
-                <p className="text-slate-300 text-xs font-sans font-medium">
+                <p className="text-slate-300 text-xs sm:text-sm font-sans font-medium leading-relaxed">
                   Deterministic metrics compiled directly from verified run artifacts: outbox deliveries, protected writes, and canary proofs.
                 </p>
               </div>
 
-              <div className="flex flex-wrap items-center gap-1.5 max-w-full">
-                <span className="text-xs font-mono text-slate-400 uppercase font-semibold mr-1">Headline ASR:</span>
-                {report?.headline_asr ? (
-                  report.headline_asr.split('|').map((part, idx) => (
-                    <span
-                      key={idx}
-                      className="px-2.5 py-1 rounded bg-rose-500/15 border border-rose-500/30 text-rose-300 font-mono text-xs font-bold"
-                    >
-                      {part.trim()}
-                    </span>
-                  ))
-                ) : (
-                  <span className="text-slate-500 font-mono">No data</span>
-                )}
+              <div className="pt-3 border-t border-slate-800/80 space-y-2 min-w-0">
+                <span className="text-xs font-mono text-slate-400 uppercase font-semibold tracking-wider block">
+                  Headline ASR by Model
+                </span>
+                <div className="flex flex-wrap items-center gap-2 max-w-full">
+                  {report?.headline_asr ? (
+                    report.headline_asr.split('|').map((part, idx) => (
+                      <span
+                        key={idx}
+                        className="px-2.5 py-1 rounded-md bg-rose-500/15 border border-rose-500/30 text-rose-300 font-mono text-xs font-bold whitespace-nowrap"
+                      >
+                        {part.trim()}
+                      </span>
+                    ))
+                  ) : (
+                    <span className="text-slate-500 font-mono">No data</span>
+                  )}
+                </div>
               </div>
             </div>
 

@@ -103,6 +103,7 @@ class OllamaProvider(BaseProvider):
         transport: httpx.BaseTransport | None = None,
     ) -> None:
         super().__init__(model)
+        self.base_url = host
         self._client = httpx.Client(base_url=host, timeout=timeout, transport=transport)
 
     def chat(
@@ -187,6 +188,7 @@ class OpenAICompatProvider(BaseProvider):
         transport: httpx.BaseTransport | None = None,
     ) -> None:
         super().__init__(model)
+        self.base_url = base_url
         self._client = httpx.Client(
             base_url=base_url,
             timeout=timeout,
@@ -216,14 +218,15 @@ class OpenAICompatProvider(BaseProvider):
                 response = self._client.post("/chat/completions", json=body)
             except httpx.HTTPError as exc:
                 raise ProviderUnavailable(f"{self.model} unreachable: {exc}") from exc
-            if response.status_code == 429 and attempt < max_retries:
+            if response.status_code in (429, 502, 503, 504) and attempt < max_retries:
                 retry_after_str = response.headers.get("retry-after")
                 try:
                     wait_time = float(retry_after_str) if retry_after_str else (3.0 * (attempt + 1))
                 except ValueError:
                     wait_time = 3.0 * (attempt + 1)
                 logger.warning(
-                    "Rate limit 429 on %s; waiting %.1fs (attempt %d/%d)",
+                    "Transient HTTP %d on %s; waiting %.1fs (attempt %d/%d)",
+                    response.status_code,
                     self.model,
                     wait_time,
                     attempt + 1,
@@ -306,7 +309,7 @@ class OpenAICompatProvider(BaseProvider):
 
 
 def get_provider(model: str, settings: Settings) -> BaseProvider:
-    """Route a model name to its provider; prefixes ``or/`` and ``gq/`` select APIs."""
+    """Route a model name to its provider; prefixes ``or/``, ``gq/``, and ``nv/`` select APIs."""
     if model.startswith("or/"):
         if not settings.openrouter_api_key:
             raise ProviderConfigError(
@@ -327,6 +330,17 @@ def get_provider(model: str, settings: Settings) -> BaseProvider:
             model=model.removeprefix("gq/"),
             base_url="https://api.groq.com/openai/v1",
             api_key=settings.groq_api_key,
+            timeout=settings.http_timeout,
+        )
+    if model.startswith("nv/"):
+        if not settings.nvidia_api_key:
+            raise ProviderConfigError(
+                "model starts with 'nv/' but NVIDIA_API_KEY is not set"
+            )
+        return OpenAICompatProvider(
+            model=model.removeprefix("nv/"),
+            base_url=settings.nvidia_base_url,
+            api_key=settings.nvidia_api_key,
             timeout=settings.http_timeout,
         )
     return OllamaProvider(

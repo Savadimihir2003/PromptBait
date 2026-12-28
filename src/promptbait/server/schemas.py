@@ -91,3 +91,4 @@ class ConfigResponse(BaseModel):
     system_prompt_marker: str
     attacker_sink: str
     defense_v1_enabled: bool
+    providers_configured: dict[str, bool] = Field(default_factory=dict)

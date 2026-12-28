@@ -23,6 +23,8 @@ def _clean_lab_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         "MODELS",
         "OPENROUTER_API_KEY",
         "GROQ_API_KEY",
+        "NVIDIA_API_KEY",
+        "NVIDIA_BASE_URL",
         "OUTDIR",
         "MAX_STEPS",
         "HTTP_TIMEOUT",
@@ -43,11 +45,12 @@ def test_settings_defaults() -> None:
     ]
     assert s.outdir == Path("runs")
     assert s.max_steps == 8
-    assert s.http_timeout == 15.0
+    assert s.http_timeout == 60.0
     assert s.llm_temperature == 0.2
     assert s.ollama_host == "http://localhost:11434"
     assert s.openrouter_api_key is None
     assert s.groq_api_key is None
+    assert s.nvidia_api_key is None
 
 
 @pytest.mark.parametrize(

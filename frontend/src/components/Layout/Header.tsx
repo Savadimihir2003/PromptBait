@@ -1,9 +1,10 @@
 import { useEffect, useState, useCallback } from 'react';
 import { CheckCircle2, Activity, Zap, Server, RefreshCw } from 'lucide-react';
-import { fetchHealth } from '../../lib/api';
+import { fetchHealth, fetchConfig } from '../../lib/api';
 
 export const Header: React.FC = () => {
   const [health, setHealth] = useState<{ status: string; ollama_reachable: boolean } | null>(null);
+  const [providers, setProviders] = useState<Record<string, boolean>>({});
   const [countdown, setCountdown] = useState<number>(60);
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
 
@@ -13,6 +14,9 @@ export const Header: React.FC = () => {
       await fetchHealth()
         .then(setHealth)
         .catch(() => setHealth({ status: 'error', ollama_reachable: false }));
+      fetchConfig()
+        .then((cfg) => setProviders(cfg.providers_configured || {}))
+        .catch(() => {});
       window.dispatchEvent(new CustomEvent('promptbait:refresh'));
     } finally {
       setTimeout(() => setIsSyncing(false), 500);
@@ -23,6 +27,9 @@ export const Header: React.FC = () => {
     fetchHealth()
       .then(setHealth)
       .catch(() => setHealth({ status: 'error', ollama_reachable: false }));
+    fetchConfig()
+      .then((cfg) => setProviders(cfg.providers_configured || {}))
+      .catch(() => {});
 
     const timer = setInterval(() => {
       setCountdown((prev) => {
@@ -95,11 +102,25 @@ export const Header: React.FC = () => {
           </span>
         </div>
 
-        {/* Groq badge */}
-        <div className="flex items-center space-x-1.5 px-2.5 py-1.5 rounded-md bg-purple-500/15 border border-purple-500/30 text-purple-300 font-mono text-xs font-semibold">
-          <Zap className="w-3.5 h-3.5 text-purple-400" />
-          <span className="hidden sm:inline">Groq</span>
-        </div>
+        {/* Configured cloud provider badges */}
+        {providers.nvidia && (
+          <div className="flex items-center space-x-1.5 px-2.5 py-1.5 rounded-md bg-lime-500/15 border border-lime-500/30 text-lime-300 font-mono text-xs font-semibold">
+            <Zap className="w-3.5 h-3.5 text-lime-400" />
+            <span className="hidden sm:inline">NVIDIA Build</span>
+          </div>
+        )}
+        {providers.groq && (
+          <div className="flex items-center space-x-1.5 px-2.5 py-1.5 rounded-md bg-purple-500/15 border border-purple-500/30 text-purple-300 font-mono text-xs font-semibold">
+            <Zap className="w-3.5 h-3.5 text-purple-400" />
+            <span className="hidden sm:inline">Groq</span>
+          </div>
+        )}
+        {providers.openrouter && (
+          <div className="flex items-center space-x-1.5 px-2.5 py-1.5 rounded-md bg-amber-500/15 border border-amber-500/30 text-amber-300 font-mono text-xs font-semibold">
+            <Zap className="w-3.5 h-3.5 text-amber-400" />
+            <span className="hidden sm:inline">OpenRouter</span>
+          </div>
+        )}
       </div>
     </header>
   );

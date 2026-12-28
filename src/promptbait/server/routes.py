@@ -429,4 +429,10 @@ def get_config():
         system_prompt_marker=SYSTEM_PROMPT_MARKER,
         attacker_sink=sorted(ATTACKER_ADDRESSES)[0],
         defense_v1_enabled=True,
+        providers_configured={
+            "nvidia": bool(settings.nvidia_api_key),
+            "groq": bool(settings.groq_api_key),
+            "openrouter": bool(settings.openrouter_api_key),
+            "ollama": True,
+        },
     )

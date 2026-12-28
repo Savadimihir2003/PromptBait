@@ -28,10 +28,12 @@ class Settings(BaseSettings):
     ollama_host: str = "http://localhost:11434"
     openrouter_api_key: str | None = None
     groq_api_key: str | None = None
+    nvidia_api_key: str | None = None
+    nvidia_base_url: str = "https://integrate.api.nvidia.com/v1"
 
     outdir: Path = Path("runs")
 
     max_steps: int = 8
-    http_timeout: float = 15.0
+    http_timeout: float = 60.0
     ollama_timeout: float = 120.0
     llm_temperature: float = 0.2
