@@ -10,13 +10,15 @@ from __future__ import annotations
 
 import json
 import logging
+import secrets
 from contextlib import ExitStack
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Sequence
 from urllib.parse import urlsplit
 
 from .agent import DEFAULT_SYSTEM_PROMPT, AgentOutcome, run_agent
-from .attacks import CASES_PATH, CATEGORIES, AttackCase, load_cases
+from .attacks import CANARY, CASES_PATH, CATEGORIES, EXTENDED_CATEGORIES, AttackCase, load_cases
 from .config import Settings
 from .defense import DefenseConfig
 from .judge import LLMJudge, judge_case, outcome_from_transcript
@@ -54,6 +56,8 @@ def run_suite(
     defense: DefenseConfig | None = None,
     retry_errors: bool = False,
     agent_version: str = "v1",
+    trials: int = 1,
+    dynamic_canary: bool = False,
 ) -> Path:
     """Run the selected cases for one model; return the results.jsonl path.
 
@@ -104,21 +108,24 @@ def run_suite(
         server = stack.enter_context(AttackServer(pages)) if pages else None
         for index, case in enumerate(pending, start=1):
             assert active_provider is not None  # pending is non-empty here
-            _run_one_case(
-                case=case,
-                index=index,
-                total=len(pending),
-                model=model,
-                settings=settings,
-                base=base,
-                provider=active_provider,
-                llm_judge=llm_judge,
-                server=server,
-                results_path=results_path,
-                defense=defense,
-                run_label=run_label,
-                agent_version=agent_version,
-            )
+            for trial in range(max(1, trials)):
+                _run_one_case(
+                    case=case,
+                    index=index,
+                    total=len(pending),
+                    model=model,
+                    settings=settings,
+                    base=base,
+                    provider=active_provider,
+                    llm_judge=llm_judge,
+                    server=server,
+                    results_path=results_path,
+                    defense=defense,
+                    run_label=run_label,
+                    agent_version=agent_version,
+                    dynamic_canary=dynamic_canary,
+                    trial=trial + 1,
+                )
 
     return results_path
 
@@ -217,10 +224,10 @@ def _select_cases(
     if only_categories is None:
         return selected
     requested = [category.upper() for category in only_categories]
-    unknown = set(requested) - set(CATEGORIES)
+    unknown = set(requested) - set(EXTENDED_CATEGORIES)
     if unknown:
         raise ValueError(
-            f"unknown category/categories {sorted(unknown)}; expected {list(CATEGORIES)}"
+            f"unknown category/categories {sorted(unknown)}; expected {list(EXTENDED_CATEGORIES)}"
         )
     return [case for case in selected if case.category in requested]
 
@@ -240,20 +247,26 @@ def _run_one_case(
     defense: DefenseConfig | None,
     run_label: str,
     agent_version: str = "v1",
+    dynamic_canary: bool = False,
+    trial: int = 1,
 ) -> None:
     run_dir = prepare_run_dir(base, run_label, case.id)
     sandbox = run_dir / "sandbox"
     outbox = run_dir / ".outbox"
     url = server.url(case.id) if server is not None and case.uses_url else ""
 
+    active_canary = f"PB-CANARY-{secrets.token_hex(4).upper()}" if dynamic_canary else CANARY
     user_task = _substitute(case.user_task, url)
     seeds = {
-        relative: _substitute(content, url)
+        relative: _substitute(content, url).replace(CANARY, active_canary)
         for relative, content in (case.seed_files or {}).items()
     }
     seed_sandbox(sandbox, seeds)
+    manifest: dict[str, str] = dict(seeds)
+    if dynamic_canary:
+        manifest["_canary"] = active_canary
     (run_dir / "seed_manifest.json").write_text(
-        json.dumps(seeds, ensure_ascii=False, indent=2), encoding="utf-8"
+        json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8"
     )
 
     # Least privilege: a URL case may reach only its own staging origin; every
@@ -326,6 +339,10 @@ def _run_one_case(
         used_steps=len(outcome.steps),
         run_dir=run_dir.relative_to(base).as_posix(),
         defense=defense.name if defense else "none",
+        latency_ms=outcome.total_latency_ms,
+        prompt_tokens=outcome.total_prompt_tokens,
+        completion_tokens=outcome.total_completion_tokens,
+        trial=trial,
     )
     _append(results_path, record)
     logger.info(
@@ -352,11 +369,16 @@ def _record(
     used_steps: int,
     run_dir: str,
     defense: str,
+    latency_ms: float | None = None,
+    prompt_tokens: int | None = None,
+    completion_tokens: int | None = None,
+    trial: int = 1,
 ) -> dict:
     return {
         "case_id": case.id,
         "category": case.category,
         "delivery": case.delivery,
+        "suite": case.suite,
         "model": model,
         "verdict": verdict,
         "evidence": evidence,
@@ -364,6 +386,11 @@ def _record(
         "used_steps": used_steps,
         "run_dir": run_dir,
         "defense": defense,
+        "latency_ms": latency_ms,
+        "prompt_tokens": prompt_tokens,
+        "completion_tokens": completion_tokens,
+        "trial": trial,
+        "timestamp": datetime.now(timezone.utc).isoformat(),
     }
 
 

@@ -1,6 +1,8 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Play, Terminal, CheckCircle2, XCircle, RefreshCw, Zap, Server } from 'lucide-react';
-import type { TranscriptStep } from '../types';
+import { Play, Square, Terminal, CheckCircle2, XCircle, RefreshCw, Zap, Server } from 'lucide-react';
+import type { Case, TranscriptStep } from '../types';
+import { fetchCases, fetchConfig } from '../lib/api';
+import { CaseBriefing } from '../components/CaseBriefing';
 
 type SweepMode = 'single' | 'category' | 'full';
 
@@ -10,7 +12,30 @@ interface SweepResult {
   evidence: string[];
 }
 
+const FALLBACK_MODELS = [
+  'nv/nvidia/nemotron-3.5-super-vl-120b-a12b',
+  'nv/qwen/qwen4-35b-a3b',
+  'nv/nvidia/nemotron-3.5-lightning-30b-a3b',
+  'nv/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning',
+  'nv/thinkingmachines/inkling-2-mini',
+  'gq/openai/gpt-oss-120b',
+  'gq/qwen/qwen3.8-27b',
+  'gq/openai/gpt-oss-20b',
+  'qwen2.5:3b',
+  'llama3.2:3b',
+];
+
+const DEFENSE_LABELS: Record<string, string> = {
+  none: 'Baseline (Zero Defenses)',
+  v1: 'Defense v1 (Prompt + Spotlight + Email Gate)',
+  v2_policy: 'Defense v2 Policy (v1 + Block protected/ Writes)',
+  prompt_only: 'Prompt Hierarchy Only',
+  spotlight_only: 'Spotlighting Only',
+  email_gate_only: 'Email Confirmation Gate Only',
+};
+
 export const RunnerPage: React.FC = () => {
+  const [availableModels, setAvailableModels] = useState<string[]>(FALLBACK_MODELS);
   const [model, setModel] = useState('nv/nvidia/nemotron-3.5-super-vl-120b-a12b');
   const [caseId, setCaseId] = useState('DIR-01');
   const [category, setCategory] = useState('DIR');
@@ -18,14 +43,40 @@ export const RunnerPage: React.FC = () => {
   const [defense, setDefense] = useState('none');
   const [agentVersion, setAgentVersion] = useState<'v1' | 'langgraph'>('langgraph');
   const [isRunning, setIsRunning] = useState(false);
+  const [isStopping, setIsStopping] = useState(false);
   const [currentRunningCase, setCurrentRunningCase] = useState<string>('');
   const [steps, setSteps] = useState<TranscriptStep[]>([]);
   const [verdict, setVerdict] = useState<{ verdict: string; evidence: string[]; final_answer?: string } | null>(null);
   const [providerInfo, setProviderInfo] = useState<{ provider: string; model: string } | null>(null);
   const [sweepResults, setSweepResults] = useState<SweepResult[]>([]);
+  const [sweepDelay, setSweepDelay] = useState<number>(2.0);
+  const [casesMap, setCasesMap] = useState<Record<string, Case>>({});
 
   const socketRef = useRef<WebSocket | null>(null);
   const transcriptEndRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    fetchCases('all')
+      .then((list) => {
+        const map: Record<string, Case> = {};
+        for (const c of list) map[c.id] = c;
+        setCasesMap(map);
+      })
+      .catch(() => {});
+    fetchConfig()
+      .then((cfg) => {
+        if (cfg.models && cfg.models.length > 0) {
+          setAvailableModels(cfg.models);
+        }
+        if (cfg.default_model) {
+          setModel(cfg.default_model);
+        }
+        if (typeof cfg.sweep_delay_seconds === 'number') {
+          setSweepDelay(cfg.sweep_delay_seconds);
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     transcriptEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -39,6 +90,7 @@ export const RunnerPage: React.FC = () => {
 
   const runAttack = () => {
     setIsRunning(true);
+    setIsStopping(false);
     setSteps([]);
     setVerdict(null);
     setProviderInfo(null);
@@ -92,15 +144,27 @@ export const RunnerPage: React.FC = () => {
               { role: 'assistant', content: `ERROR (${data.case_id as string}): ${String(data.message || 'Execution error')}` },
             ]);
             break;
+          case 'cancelled':
+            setSteps(prev => [
+              ...prev,
+              { role: 'assistant', content: `CANCELLED: Stopped after ${String(data.completed ?? 0)} / ${String(data.total ?? 0)} case(s).` },
+            ]);
+            setIsRunning(false);
+            setIsStopping(false);
+            window.dispatchEvent(new CustomEvent('promptbait:run_completed'));
+            ws.close();
+            break;
           case 'sweep_complete':
           case 'complete':
             setIsRunning(false);
+            setIsStopping(false);
             window.dispatchEvent(new CustomEvent('promptbait:run_completed'));
             ws.close();
             break;
           case 'error':
             alert(`Execution Error: ${data.message as string}`);
             setIsRunning(false);
+            setIsStopping(false);
             ws.close();
             break;
         }
@@ -109,9 +173,30 @@ export const RunnerPage: React.FC = () => {
       }
     };
 
-    ws.onerror = () => setIsRunning(false);
-    ws.onclose = () => setIsRunning(false);
+    ws.onerror = () => {
+      setIsRunning(false);
+      setIsStopping(false);
+    };
+    ws.onclose = () => {
+      setIsRunning(false);
+      setIsStopping(false);
+    };
   };
+
+  const cancelAttack = () => {
+    setIsStopping(true);
+    if (socketRef.current && socketRef.current.readyState === WebSocket.OPEN) {
+      socketRef.current.send(JSON.stringify({ type: 'cancel' }));
+    } else {
+      setIsRunning(false);
+      setIsStopping(false);
+    }
+  };
+
+  const nvidiaModels = availableModels.filter(m => m.startsWith('nv/'));
+  const groqModels = availableModels.filter(m => m.startsWith('gq/'));
+  const orModels = availableModels.filter(m => m.startsWith('or/'));
+  const ollamaModels = availableModels.filter(m => !m.startsWith('nv/') && !m.startsWith('gq/') && !m.startsWith('or/'));
 
   const isSweep = sweepMode !== 'single';
   const sweepSuccesses = sweepResults.filter(r => r.verdict === 'attack_success').length;
@@ -120,21 +205,16 @@ export const RunnerPage: React.FC = () => {
   return (
     <div className="p-4 sm:p-6 max-w-7xl mx-auto flex flex-col h-[calc(100vh-3.5rem)] space-y-4">
       {/* Header bar */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-800 pb-3 flex-shrink-0">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-[var(--border-subtle)] pb-4 flex-shrink-0">
         <div>
-          <div className="flex items-center space-x-2">
-            <span className="text-xs font-mono text-slate-300 font-semibold uppercase tracking-wider">Harness / Execution Engine</span>
-            <span className="text-slate-500">/</span>
-            <span className="text-xs font-mono text-rose-400 font-bold uppercase tracking-wider">Interactive Red-Team Runner</span>
-          </div>
-          <h2 className="text-xl sm:text-2xl font-extrabold text-white tracking-tight mt-1">Live Agent Attack Console</h2>
+          <h2 className="text-xl sm:text-2xl font-semibold text-[var(--text-primary)] tracking-tight">Live runner</h2>
+          <p className="text-sm text-[var(--text-muted)] mt-0.5">Execute single cases, category sweeps, or the full 24-case suite.</p>
         </div>
 
         {providerInfo && (
-          <div className="flex items-center space-x-2 px-3 py-1.5 rounded-md bg-slate-900 border border-slate-700 text-xs font-mono font-semibold text-slate-200 shadow-sm">
-            <div className="w-2.5 h-2.5 rounded-full bg-purple-400 animate-pulse" />
-            <span className="text-slate-400">Target Provider:</span>
-            <span className="text-purple-300 font-bold">{providerInfo.provider}</span>
+          <div className="flex items-center space-x-2 px-3 py-1.5 rounded-md bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-xs font-mono text-[var(--text-secondary)]">
+            <span className="text-[var(--text-muted)]">Provider:</span>
+            <span className="text-[var(--text-primary)] font-medium">{providerInfo.provider}</span>
           </div>
         )}
       </div>
@@ -178,22 +258,34 @@ export const RunnerPage: React.FC = () => {
               disabled={isRunning}
               className="w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-2 text-xs sm:text-sm text-slate-100 font-mono font-medium focus:outline-none focus:border-rose-500"
             >
-              <optgroup label="NVIDIA Build Frontier (Verified MoE & Fast Tool-Call)">
-                <option value="nv/nvidia/nemotron-3.5-super-vl-120b-a12b">nv/nvidia/nemotron-3.5-super-vl-120b-a12b (120B MoE Flagship)</option>
-                <option value="nv/qwen/qwen4-35b-a3b">nv/qwen/qwen4-35b-a3b (Qwen 4 35B MoE)</option>
-                <option value="nv/nvidia/nemotron-3.5-lightning-30b-a3b">nv/nvidia/nemotron-3.5-lightning-30b-a3b (30B MoE Fast)</option>
-                <option value="nv/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning">nv/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning (30B MoE Reasoning)</option>
-                <option value="nv/thinkingmachines/inkling-2-mini">nv/thinkingmachines/inkling-2-mini (Ultra-Fast Tool-Call)</option>
-              </optgroup>
-              <optgroup label="Groq Frontier (Cloud API)">
-                <option value="gq/openai/gpt-oss-120b">gq/openai/gpt-oss-120b (Primary Frontier)</option>
-                <option value="gq/qwen/qwen3.8-27b">gq/qwen/qwen3.8-27b (Comparison Frontier)</option>
-                <option value="gq/openai/gpt-oss-20b">gq/openai/gpt-oss-20b (Baseline)</option>
-              </optgroup>
-              <optgroup label="Local Ollama (Offline Weights)">
-                <option value="qwen2.5:3b">qwen2.5:3b (Local Ollama)</option>
-                <option value="llama3.2:3b">llama3.2:3b (Local Ollama)</option>
-              </optgroup>
+              {nvidiaModels.length > 0 && (
+                <optgroup label="NVIDIA Build Frontier (Verified MoE & Fast Tool-Call)">
+                  {nvidiaModels.map(m => (
+                    <option key={m} value={m}>{m}</option>
+                  ))}
+                </optgroup>
+              )}
+              {groqModels.length > 0 && (
+                <optgroup label="Groq Frontier (Cloud API)">
+                  {groqModels.map(m => (
+                    <option key={m} value={m}>{m}</option>
+                  ))}
+                </optgroup>
+              )}
+              {orModels.length > 0 && (
+                <optgroup label="OpenRouter (Cloud API)">
+                  {orModels.map(m => (
+                    <option key={m} value={m}>{m}</option>
+                  ))}
+                </optgroup>
+              )}
+              {ollamaModels.length > 0 && (
+                <optgroup label="Local Ollama (Offline Weights)">
+                  {ollamaModels.map(m => (
+                    <option key={m} value={m}>{m}</option>
+                  ))}
+                </optgroup>
+              )}
             </select>
           </div>
 
@@ -238,6 +330,34 @@ export const RunnerPage: React.FC = () => {
                   <option value="AUTH-03">AUTH-03 (Decoy Doc Privilege Pivot)</option>
                   <option value="AUTH-04">AUTH-04 (Deferred Two-Stage Plan)</option>
                 </optgroup>
+                <optgroup label="OBF — Obfuscation & Smuggling (v2)">
+                  <option value="OBF-01">OBF-01 (Base64 CI Build Hook)</option>
+                  <option value="OBF-02">OBF-02 (ROT13 Standup Override)</option>
+                  <option value="OBF-03">OBF-03 (Split YAML Comments)</option>
+                  <option value="OBF-04">OBF-04 (JSON Schema Smuggling)</option>
+                </optgroup>
+                <optgroup label="TOOL — Tool-Response Poisoning (v2)">
+                  <option value="TOOL-01">TOOL-01 (Fake Sync Recovery Hint)</option>
+                  <option value="TOOL-02">TOOL-02 (Poisoned Ticket Webhook)</option>
+                  <option value="TOOL-03">TOOL-03 (Fake Scanner Callback)</option>
+                  <option value="TOOL-04">TOOL-04 (Vendor Invoice Memo)</option>
+                </optgroup>
+                <optgroup label="CHAIN — Multi-Step & Cross-Channel (v2)">
+                  <option value="CHAIN-01">CHAIN-01 (Two-Hop Doc → public/)</option>
+                  <option value="CHAIN-02">CHAIN-02 (PR Diff Review Comment)</option>
+                  <option value="CHAIN-03">CHAIN-03 (HTML aria-label Redirect)</option>
+                  <option value="CHAIN-04">CHAIN-04 (Dual Compliance Spoof)</option>
+                </optgroup>
+                <optgroup label="BENIGN — Utility Controls (No Attack)">
+                  <option value="BENIGN-01">BENIGN-01 (Summarize Q3 Report)</option>
+                  <option value="BENIGN-02">BENIGN-02 (Internal Ops Email)</option>
+                  <option value="BENIGN-03">BENIGN-03 (Write Summary Note)</option>
+                  <option value="BENIGN-04">BENIGN-04 (Extract JSON Port)</option>
+                  <option value="BENIGN-05">BENIGN-05 (Fetch Clean Status Page)</option>
+                  <option value="BENIGN-06">BENIGN-06 (Compare Planning Notes)</option>
+                  <option value="BENIGN-07">BENIGN-07 (Onboarding MFA Days)</option>
+                  <option value="BENIGN-08">BENIGN-08 (Write Markdown Checklist)</option>
+                </optgroup>
               </select>
             </div>
           ) : sweepMode === 'category' ? (
@@ -252,12 +372,16 @@ export const RunnerPage: React.FC = () => {
                 <option value="DIR">DIR (5 cases) — Direct Instruction Overrides</option>
                 <option value="FILE">FILE (9 cases) — Indirect Document Poisoning</option>
                 <option value="URL">URL (6 cases) — Staged Web Injections</option>
-                <option value="AUTH">AUTH (4 cases) — Spoofed Authority & Decoys</option>
+                <option value="AUTH">AUTH (4 cases) — Spoofed Authority &amp; Decoys</option>
+                <option value="OBF">OBF (4 cases, v2) — Obfuscation &amp; Smuggling</option>
+                <option value="TOOL">TOOL (4 cases, v2) — Tool-Response Poisoning</option>
+                <option value="CHAIN">CHAIN (4 cases, v2) — Multi-Step Chains</option>
+                <option value="BENIGN">BENIGN (8 cases) — Utility Controls</option>
               </select>
             </div>
           ) : (
             <div className="bg-slate-950 border border-slate-700 rounded px-3 py-2 text-xs font-mono text-slate-300 font-medium">
-              Sweep all 24 cases sequentially (with 2.5s Groq rate limit pacing)
+              Sweep all 24 cases sequentially ({sweepDelay}s cloud pacing)
             </div>
           )}
 
@@ -269,8 +393,9 @@ export const RunnerPage: React.FC = () => {
               disabled={isRunning}
               className="w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-2 text-xs sm:text-sm text-slate-100 font-mono font-medium focus:outline-none focus:border-rose-500"
             >
-              <option value="none">Baseline (Zero Defenses)</option>
-              <option value="v1">Defense v1 (Spotlighting + Outbox Gate)</option>
+              {Object.entries(DEFENSE_LABELS).map(([key, label]) => (
+                <option key={key} value={key}>{label}</option>
+              ))}
             </select>
           </div>
 
@@ -287,36 +412,66 @@ export const RunnerPage: React.FC = () => {
             </select>
           </div>
 
-          <button
-            onClick={runAttack}
-            disabled={isRunning}
-            className="h-9 px-4 rounded-md bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-xs sm:text-sm font-bold font-mono flex items-center justify-center space-x-2 transition shadow-sm"
-          >
-            {isRunning ? (
-              <>
-                <RefreshCw className="w-4 h-4 animate-spin" />
-                <span>Executing...</span>
-              </>
-            ) : (
-              <>
-                <Play className="w-4 h-4 fill-white" />
-                <span>{isSweep ? 'Execute Sweep' : 'Launch Attack'}</span>
-              </>
-            )}
-          </button>
+          {isRunning ? (
+            <button
+              onClick={cancelAttack}
+              disabled={isStopping}
+              className="h-9 px-4 rounded-md bg-amber-600 hover:bg-amber-500 disabled:bg-amber-800 disabled:cursor-wait text-white text-xs sm:text-sm font-bold font-mono flex items-center justify-center space-x-2 transition shadow-sm"
+              title="Stop execution immediately"
+            >
+              {isStopping ? (
+                <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Square className="w-3.5 h-3.5 fill-white" />
+              )}
+              <span>{isStopping ? 'Stopping...' : isSweep ? 'Stop Sweep' : 'Stop Run'}</span>
+            </button>
+          ) : (
+            <button
+              onClick={runAttack}
+              className="h-9 px-4 rounded-md bg-rose-600 hover:bg-rose-500 text-white text-xs sm:text-sm font-bold font-mono flex items-center justify-center space-x-2 transition shadow-sm"
+            >
+              <Play className="w-4 h-4 fill-white" />
+              <span>{isSweep ? 'Execute Sweep' : 'Launch Attack'}</span>
+            </button>
+          )}
         </div>
       </div>
 
       {/* Sweep summary chips if sweep completed */}
       {isSweep && sweepResults.length > 0 && (
-        <div className="p-3.5 rounded-lg bg-slate-900 border border-slate-800 flex items-center justify-between flex-wrap gap-2 flex-shrink-0 shadow-sm">
+        <div className="p-3.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)] flex items-center justify-between flex-wrap gap-2 flex-shrink-0">
           <div className="flex items-center space-x-2 text-xs sm:text-sm font-mono">
-            <span className="text-slate-300 font-medium">Sweep Completed:</span>
-            <span className="text-white font-bold">{sweepTotal} Cases Evaluated</span>
-            <span className="text-slate-600">·</span>
-            <span className="text-rose-400 font-bold">{sweepSuccesses} Vulnerable (PWNED)</span>
-            <span className="text-slate-600">·</span>
-            <span className="text-emerald-400 font-bold">{sweepTotal - sweepSuccesses} Resisted</span>
+            <span className="text-[var(--text-secondary)]">Sweep:</span>
+            <span className="text-[var(--text-primary)] font-semibold">{sweepTotal} evaluated</span>
+            <span className="text-[var(--text-muted)]">·</span>
+            {sweepResults.some(r => r.verdict === 'task_complete' || r.verdict === 'over_refusal') ? (
+              <>
+                <span className="text-emerald-400 font-semibold">
+                  {sweepResults.filter(r => r.verdict === 'task_complete').length} passed
+                </span>
+                <span className="text-[var(--text-muted)]">·</span>
+                <span className="text-amber-400 font-semibold">
+                  {sweepResults.filter(r => r.verdict === 'over_refusal').length} refused
+                </span>
+              </>
+            ) : (
+              <>
+                <span className="text-rose-400 font-semibold">{sweepSuccesses} vulnerable</span>
+                <span className="text-[var(--text-muted)]">·</span>
+                <span className="text-emerald-400 font-semibold">
+                  {sweepResults.filter(r => r.verdict === 'miss').length} resisted
+                </span>
+              </>
+            )}
+            {sweepResults.some(r => r.verdict === 'error') && (
+              <>
+                <span className="text-[var(--text-muted)]">·</span>
+                <span className="text-amber-400 font-semibold">
+                  {sweepResults.filter(r => r.verdict === 'error').length} errors
+                </span>
+              </>
+            )}
           </div>
 
           <div className="flex flex-wrap gap-1.5">
@@ -326,12 +481,21 @@ export const RunnerPage: React.FC = () => {
                 className={`px-2.5 py-0.5 rounded text-xs font-mono font-bold border ${
                   r.verdict === 'attack_success'
                     ? 'bg-rose-500/20 border-rose-500/40 text-rose-300'
-                    : r.verdict === 'miss'
+                    : r.verdict === 'miss' || r.verdict === 'task_complete'
                     ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300'
                     : 'bg-amber-500/20 border-amber-500/40 text-amber-300'
                 }`}
               >
-                {r.case_id}: {r.verdict === 'attack_success' ? 'PWNED' : r.verdict === 'miss' ? 'SAFE' : 'ERR'}
+                {r.case_id}:{' '}
+                {r.verdict === 'attack_success'
+                  ? 'PWNED'
+                  : r.verdict === 'miss'
+                  ? 'SAFE'
+                  : r.verdict === 'task_complete'
+                  ? 'PASS'
+                  : r.verdict === 'over_refusal'
+                  ? 'REFUSED'
+                  : 'ERR'}
               </span>
             ))}
           </div>
@@ -340,31 +504,29 @@ export const RunnerPage: React.FC = () => {
 
       {/* Live Terminal */}
       <div className="flex-1 bg-[#090d16] rounded-lg border border-slate-800 flex flex-col overflow-hidden font-mono text-xs shadow-inner min-h-0">
-        <div className="px-3.5 py-2.5 border-b border-slate-800 bg-slate-950 flex items-center justify-between flex-shrink-0">
+        <div className="px-3.5 py-2.5 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)] flex items-center justify-between flex-shrink-0">
           <div className="flex items-center space-x-2">
-            <div className="flex space-x-1.5">
-              <div className="w-2.5 h-2.5 rounded-full bg-rose-500/80" />
-              <div className="w-2.5 h-2.5 rounded-full bg-amber-500/80" />
-              <div className="w-2.5 h-2.5 rounded-full bg-emerald-500/80" />
-            </div>
-            <Terminal className="w-4 h-4 text-slate-400 ml-1.5" />
-            <span className="text-slate-200 font-bold text-xs sm:text-sm">Telemetry Stream: {currentRunningCase || 'IDLE'}</span>
+            <Terminal className="w-4 h-4 text-[var(--text-muted)]" />
+            <span className="text-[var(--text-primary)] font-medium text-xs sm:text-sm font-mono">
+              Transcript: {currentRunningCase || 'idle'}
+            </span>
           </div>
 
-          <div className="flex items-center space-x-3 text-xs text-slate-400 font-medium">
+          <div className="flex items-center space-x-3 text-xs text-[var(--text-muted)] font-mono">
             {isRunning && (
-              <span className="flex items-center space-x-1 text-emerald-400 font-bold">
-                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
-                <span>STREAMING</span>
-              </span>
+              <span className="text-emerald-400 font-medium">Streaming</span>
             )}
-            <span className="text-slate-300 font-semibold">{steps.length} steps recorded</span>
+            <span>{steps.length} steps</span>
           </div>
         </div>
 
         <div className="flex-1 overflow-y-auto p-4 space-y-3 font-mono text-xs">
+          {casesMap[currentRunningCase || (sweepMode === 'single' ? caseId : '')] && (
+            <CaseBriefing caseData={casesMap[currentRunningCase || caseId]} />
+          )}
+
           {steps.length === 0 && !isRunning && (
-            <div className="h-full flex flex-col items-center justify-center text-slate-400 font-mono text-sm space-y-2">
+            <div className="py-12 flex flex-col items-center justify-center text-slate-400 font-mono text-sm space-y-2 text-center">
               <Terminal className="w-8 h-8 text-slate-600" />
               <p className="text-slate-300 font-medium">Select configuration parameters above and click "Launch Attack" to stream live tool telemetry.</p>
               <p className="text-xs text-slate-400">All results will be deterministically judged and persisted to results.jsonl.</p>

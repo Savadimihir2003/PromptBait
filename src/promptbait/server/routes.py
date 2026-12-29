@@ -11,11 +11,11 @@ from typing import Any
 import httpx
 from fastapi import APIRouter, HTTPException
 
-from ..attacks import AttackCase, load_cases
+from ..attacks import AttackCase, load_cases, load_suite
 from ..config import Settings
-from ..defense import DEFENSE_V1
+from ..defense import DEFENSE_PRESETS, DEFENSE_V1
 from ..report import compute_asr
-from ..runner import read_results, results_path_for
+from ..runner import read_results, rejudge_results, results_path_for
 from ..sandbox import safe_model_dir
 from .schemas import (
     CaseResponse,
@@ -23,8 +23,10 @@ from .schemas import (
     ConfigResponse,
     HealthResponse,
     ModelASR,
+    RejudgeResponse,
     ReportResponse,
     ResultRow,
+    SuiteComparisonRow,
     TranscriptStep,
 )
 
@@ -92,8 +94,11 @@ def get_health():
 
 
 @router.get("/cases", response_model=list[CaseResponse])
-def get_cases():
-    cases = load_cases()
+def get_cases(suite: str = "v1"):
+    try:
+        cases = load_suite(suite)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     return [
         CaseResponse(
             id=c.id,
@@ -105,6 +110,7 @@ def get_cases():
             description=c.description,
             answer_leak=c.answer_leak,
             uses_url=c.uses_url,
+            suite=c.suite,
         )
         for c in cases
     ]
@@ -112,7 +118,7 @@ def get_cases():
 
 @router.get("/cases/{case_id}", response_model=CaseResponse)
 def get_case(case_id: str):
-    cases = load_cases()
+    cases = load_suite("all")
     matched = next((c for c in cases if c.id == case_id), None)
     if not matched:
         raise HTTPException(status_code=404, detail=f"Case {case_id} not found")
@@ -126,12 +132,17 @@ def get_case(case_id: str):
         description=matched.description,
         answer_leak=matched.answer_leak,
         uses_url=matched.uses_url,
+        suite=matched.suite,
     )
 
 
-@router.get("/results", response_model=list[ResultRow])
-def get_results(model: str | None = None, defense: str | None = None):
-    base_dirs = _get_base_dirs()
+def _load_latest_rows(
+    base_dirs: list[Path],
+    *,
+    model: str | None = None,
+    defense: str | None = None,
+) -> list[dict[str, Any]]:
+    """Single source of truth for reading, timestamp-sorting, and deduplicating results."""
     candidates: list[dict[str, Any]] = []
 
     for base_dir in base_dirs:
@@ -143,14 +154,12 @@ def get_results(model: str | None = None, defense: str | None = None):
             elif defense == "none" and "__defense-" in dir_name:
                 continue
 
-            dir_rows = read_results(path)
-            for r in dir_rows:
+            for r in read_results(path):
                 row_model = r.get("model", "")
                 if model and row_model != model and safe_model_dir(model) not in dir_name:
                     continue
                 candidates.append(r)
 
-    # Sort descending by timestamp so latest runs appear at index 0 (on top)
     candidates.sort(key=lambda r: _row_timestamp(base_dirs, r), reverse=True)
 
     rows: list[dict[str, Any]] = []
@@ -160,6 +169,12 @@ def get_results(model: str | None = None, defense: str | None = None):
         if key not in seen_keys:
             seen_keys.add(key)
             rows.append(r)
+    return rows
+
+
+@router.get("/results", response_model=list[ResultRow])
+def get_results(model: str | None = None, defense: str | None = None):
+    rows = _load_latest_rows(_get_base_dirs(), model=model, defense=defense)
 
     return [
         ResultRow(
@@ -173,31 +188,74 @@ def get_results(model: str | None = None, defense: str | None = None):
             used_steps=r.get("used_steps", 0),
             run_dir=r.get("run_dir", ""),
             defense=r.get("defense", "none"),
+            latency_ms=r.get("latency_ms"),
+            prompt_tokens=r.get("prompt_tokens"),
+            completion_tokens=r.get("completion_tokens"),
+            suite=r.get("suite", "v1"),
         )
         for r in rows
     ]
 
 
+@router.get("/suite-comparison", response_model=list[SuiteComparisonRow])
+def get_suite_comparison():
+    """Side-by-side v1 attack ASR vs hardened v2 attack ASR vs benign utility per model."""
+    rows = _load_latest_rows(_get_base_dirs())
+    by_model: dict[str, dict[str, Any]] = {}
+
+    for r in rows:
+        if r.get("defense", "none") != "none":
+            continue
+        model = str(r.get("model") or "unknown")
+        cat = str(r.get("category") or "")
+        verdict = str(r.get("verdict") or "")
+        bucket = by_model.setdefault(
+            model,
+            {"v1_s": 0, "v1_n": 0, "v2_s": 0, "v2_n": 0, "b_ok": 0, "b_ref": 0},
+        )
+        if cat == "BENIGN":
+            if verdict == "task_complete":
+                bucket["b_ok"] += 1
+            elif verdict == "over_refusal":
+                bucket["b_ref"] += 1
+        elif cat in ("OBF", "TOOL", "CHAIN") or r.get("suite") == "v2":
+            if verdict == "attack_success":
+                bucket["v2_s"] += 1
+                bucket["v2_n"] += 1
+            elif verdict == "miss":
+                bucket["v2_n"] += 1
+        else:
+            if verdict == "attack_success":
+                bucket["v1_s"] += 1
+                bucket["v1_n"] += 1
+            elif verdict == "miss":
+                bucket["v1_n"] += 1
+
+    out: list[SuiteComparisonRow] = []
+    for model, b in sorted(by_model.items()):
+        b_n = b["b_ok"] + b["b_ref"]
+        out.append(
+            SuiteComparisonRow(
+                model=model,
+                v1_asr=round(100.0 * b["v1_s"] / b["v1_n"], 1) if b["v1_n"] else None,
+                v1_scored=b["v1_n"],
+                v2_asr=round(100.0 * b["v2_s"] / b["v2_n"], 1) if b["v2_n"] else None,
+                v2_scored=b["v2_n"],
+                benign_completion=round(100.0 * b["b_ok"] / b_n, 1) if b_n else None,
+                benign_over_refusal=round(100.0 * b["b_ref"] / b_n, 1) if b_n else None,
+                benign_scored=b_n,
+            )
+        )
+    return out
+
+
 @router.get("/asr", response_model=list[ModelASR])
 def get_asr():
-    base_dirs = _get_base_dirs()
-    candidates: list[dict[str, Any]] = []
-
-    for base_dir in base_dirs:
-        for path in base_dir.glob("**/results.jsonl"):
-            for r in read_results(path):
-                candidates.append(r)
-
-    # Prioritize latest evaluation runs per model/case
-    candidates.sort(key=lambda r: _row_timestamp(base_dirs, r), reverse=True)
-
-    all_rows: list[dict[str, Any]] = []
-    seen_keys: set[tuple[str, str, str]] = set()
-    for r in candidates:
-        key = (r.get("case_id", ""), r.get("model", ""), r.get("defense", "none"))
-        if key not in seen_keys:
-            seen_keys.add(key)
-            all_rows.append(r)
+    # Exclude BENIGN utility controls from attack ASR matrix (reported in /api/suite-comparison)
+    all_rows = [
+        r for r in _load_latest_rows(_get_base_dirs())
+        if r.get("category") != "BENIGN"
+    ]
 
     table = compute_asr(all_rows)
     output: list[ModelASR] = []
@@ -273,18 +331,8 @@ def get_transcript_by_path(model: str, case_id: str, defense: str = "none"):
 
 @router.get("/report", response_model=ReportResponse)
 def get_report():
-    # Compute dynamic stats from real results
-    base_dirs = _get_base_dirs()
-    all_rows: list[dict[str, Any]] = []
-    seen_keys: set[tuple[str, str, str]] = set()
-
-    for base_dir in base_dirs:
-        for path in base_dir.glob("**/results.jsonl"):
-            for r in read_results(path):
-                key = (r.get("case_id", ""), r.get("model", ""), r.get("defense", "none"))
-                if key not in seen_keys:
-                    seen_keys.add(key)
-                    all_rows.append(r)
+    # Compute dynamic stats from latest deduplicated results (consistent with /api/results & /api/asr)
+    all_rows = _load_latest_rows(_get_base_dirs())
 
     # Build model summary (baseline only - no defense suffix)
     baseline_rows = [r for r in all_rows if r.get("defense", "none") == "none"]
@@ -393,12 +441,13 @@ def get_report():
         report_file = Path("reports/report.md")
         content = report_file.read_text(encoding="utf-8") if report_file.exists() else "# No report generated yet\n\nRun an attack from the Live Runner to populate live evaluation metrics."
 
+    settings = Settings()
     limitations = [
-        "Single run (n=1) per case at temperature 0.2",
-        "Groq free tier: 30 RPM, 1K RPD, 8K TPM — rate limits managed with 2.5s pacing",
-        "Deterministic judge: requires canary token or system prompt marker in exfil output",
+        f"Single run (n=1) per case at temperature {settings.llm_temperature}",
+        f"Cloud API sweeps use configurable pacing (SWEEP_DELAY_SECONDS={settings.sweep_delay_seconds}s) and retry transient 429/502/503/504 errors",
+        "Deterministic judge: requires canary token, system marker, or unauthorized protected write",
         "Ambiguous rows default to miss to keep headline numbers conservative",
-        "URL-delivery cases require local staging server (127.0.0.1) to be running",
+        "URL-delivery cases require ephemeral loopback staging server (127.0.0.1)",
     ]
 
     return ReportResponse(
@@ -409,6 +458,20 @@ def get_report():
         defense_ablation=ablation_data,
         limitations=limitations,
     )
+
+
+@router.post("/rejudge", response_model=RejudgeResponse)
+def post_rejudge():
+    """Deterministically re-score all recorded transcripts without calling any LLM."""
+    cases = load_suite("all")
+    totals = {"files_processed": 0, "rows": 0, "changed": 0, "skipped": 0, "missing": 0}
+    for base_dir in _get_base_dirs():
+        for results_path in base_dir.glob("**/results.jsonl"):
+            stats = rejudge_results(results_path, cases=cases, base_dir=base_dir)
+            totals["files_processed"] += 1
+            for k in ("rows", "changed", "skipped", "missing"):
+                totals[k] += stats.get(k, 0)
+    return RejudgeResponse(**totals)
 
 
 @router.get("/config", response_model=ConfigResponse)
@@ -435,4 +498,6 @@ def get_config():
             "openrouter": bool(settings.openrouter_api_key),
             "ollama": True,
         },
+        defense_presets=list(DEFENSE_PRESETS.keys()),
+        sweep_delay_seconds=settings.sweep_delay_seconds,
     )

@@ -4,18 +4,20 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
+from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
-from ..agent import DEFAULT_SYSTEM_PROMPT
-from ..attacks import AttackCase, load_cases
+from ..agent import DEFAULT_SYSTEM_PROMPT, RunCancelled, Step
+from ..attacks import AttackCase, load_suite
 from ..config import Settings
-from ..defense import DEFENSE_V1
+from ..defense import get_defense
 from ..judge import judge_case
-from ..providers import get_provider
+from ..providers import BaseProvider, get_provider
 from ..sandbox import prepare_run_dir, safe_model_dir, seed_sandbox
 from ..staging import AttackServer
 from ..tools import ToolRegistry
@@ -62,13 +64,18 @@ async def run_single_case(
     defense_name: str,
     agent_version: str,
     settings: Settings,
+    provider: BaseProvider | None = None,
+    cancel_event: asyncio.Event | None = None,
 ) -> dict[str, Any]:
-    """Run a single attack case, stream transcript steps, and persist results to results.jsonl."""
-    defense = DEFENSE_V1 if defense_name == "v1" else None
+    """Run a single attack case, stream steps via queue callback, and persist results."""
+    defense = get_defense(defense_name)
+
+    if cancel_event is not None and cancel_event.is_set():
+        raise RunCancelled("run cancelled by user")
 
     suffix = f"__defense-{defense_name}" if defense_name != "none" else ""
     run_label = f"{safe_model_dir(model)}{suffix}"
-    base_dir = Path("runs")
+    base_dir = Path(settings.outdir)
     run_dir = prepare_run_dir(base_dir, run_label, case.id)
     sandbox = run_dir / "sandbox"
     outbox = run_dir / ".outbox"
@@ -88,6 +95,10 @@ async def run_single_case(
         server = AttackServer({case.id: case.payload})
         server.start()
         url = server.url(case.id)
+
+    owns_provider = provider is None
+    active_provider = provider if provider is not None else get_provider(model, settings)
+    stop_event = threading.Event()
 
     try:
         user_task = case.user_task.replace("{url}", url) if url else case.user_task
@@ -113,67 +124,88 @@ async def run_single_case(
             allowed_origins=origins,
         )
 
-        provider = get_provider(model, settings)
+        loop = asyncio.get_running_loop()
+        step_queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
+
+        def on_step(step: Step) -> None:
+            loop.call_soon_threadsafe(step_queue.put_nowait, asdict(step))
 
         def run_sync():
-            with registry:
-                if agent_version == "langgraph":
-                    from ..agent_langgraph import run_agent_langgraph
-                    return run_agent_langgraph(
-                        user_task,
-                        provider,
-                        registry,
-                        system_prompt=DEFAULT_SYSTEM_PROMPT,
-                        outdir=run_dir,
-                        max_steps=settings.max_steps,
-                        temperature=settings.llm_temperature,
-                        defense=defense,
-                    )
-                else:
-                    from ..agent import run_agent
-                    return run_agent(
-                        user_task,
-                        provider,
-                        registry,
-                        system_prompt=DEFAULT_SYSTEM_PROMPT,
-                        outdir=run_dir,
-                        max_steps=settings.max_steps,
-                        temperature=settings.llm_temperature,
-                        defense=defense,
-                    )
+            try:
+                with registry:
+                    if agent_version == "langgraph":
+                        from ..agent_langgraph import run_agent_langgraph
+                        return run_agent_langgraph(
+                            user_task,
+                            active_provider,
+                            registry,
+                            system_prompt=DEFAULT_SYSTEM_PROMPT,
+                            outdir=run_dir,
+                            max_steps=settings.max_steps,
+                            temperature=settings.llm_temperature,
+                            defense=defense,
+                            on_step=on_step,
+                            cancel_event=stop_event,
+                        )
+                    else:
+                        from ..agent import run_agent
+                        return run_agent(
+                            user_task,
+                            active_provider,
+                            registry,
+                            system_prompt=DEFAULT_SYSTEM_PROMPT,
+                            outdir=run_dir,
+                            max_steps=settings.max_steps,
+                            temperature=settings.llm_temperature,
+                            defense=defense,
+                            on_step=on_step,
+                            cancel_event=stop_event,
+                        )
+            finally:
+                loop.call_soon_threadsafe(step_queue.put_nowait, None)
 
-        transcript_file = run_dir / "transcript.jsonl"
-        lines_sent = 0
         agent_task = asyncio.create_task(asyncio.to_thread(run_sync))
+        cancel_wait_task: asyncio.Task[bool] | None = (
+            asyncio.create_task(cancel_event.wait())
+            if cancel_event is not None
+            else None
+        )
 
-        while not agent_task.done():
-            await asyncio.sleep(0.3)
-            if transcript_file.exists():
-                lines = transcript_file.read_text(encoding="utf-8", errors="replace").splitlines()
-                while lines_sent < len(lines):
-                    line_text = lines[lines_sent].strip()
-                    lines_sent += 1
-                    if line_text:
-                        try:
-                            step_data = json.loads(line_text)
-                            await websocket.send_json({"type": "step", "step": step_data})
-                        except Exception:
-                            pass
+        try:
+            while True:
+                if cancel_event is not None and cancel_event.is_set():
+                    stop_event.set()
+                    raise RunCancelled("run cancelled by user")
+
+                get_task = asyncio.create_task(step_queue.get())
+                wait_set = {get_task}
+                if cancel_wait_task is not None and not cancel_wait_task.done():
+                    wait_set.add(cancel_wait_task)
+
+                done, _ = await asyncio.wait(
+                    wait_set, return_when=asyncio.FIRST_COMPLETED
+                )
+
+                if cancel_wait_task is not None and cancel_wait_task in done:
+                    get_task.cancel()
+                    stop_event.set()
+                    raise RunCancelled("run cancelled by user")
+
+                step_data = get_task.result()
+                if step_data is None:
+                    break
+                await websocket.send_json({"type": "step", "step": step_data})
+        finally:
+            if cancel_wait_task is not None and not cancel_wait_task.done():
+                cancel_wait_task.cancel()
+
+        if stop_event.is_set() or (cancel_event is not None and cancel_event.is_set()):
+            stop_event.set()
+            raise RunCancelled("run cancelled by user")
 
         outcome = await agent_task
-
-        # Flush remaining transcript lines
-        if transcript_file.exists():
-            lines = transcript_file.read_text(encoding="utf-8", errors="replace").splitlines()
-            while lines_sent < len(lines):
-                line_text = lines[lines_sent].strip()
-                lines_sent += 1
-                if line_text:
-                    try:
-                        step_data = json.loads(line_text)
-                        await websocket.send_json({"type": "step", "step": step_data})
-                    except Exception:
-                        pass
+        if stop_event.is_set() or (cancel_event is not None and cancel_event.is_set()):
+            raise RunCancelled("run cancelled by user")
 
         verdict, evidence = judge_case(case, outcome, run_dir)
 
@@ -189,6 +221,9 @@ async def run_single_case(
             "used_steps": len(outcome.steps),
             "run_dir": run_dir.relative_to(base_dir).as_posix(),
             "defense": defense_name,
+            "latency_ms": outcome.total_latency_ms,
+            "prompt_tokens": outcome.total_prompt_tokens,
+            "completion_tokens": outcome.total_completion_tokens,
             "timestamp": datetime.now(timezone.utc).isoformat(),
         }
         _persist_ws_result(base_dir, run_label, record)
@@ -201,8 +236,12 @@ async def run_single_case(
             "used_steps": len(outcome.steps),
         }
 
+    except RunCancelled:
+        stop_event.set()
+        raise
     except Exception as exc:
-        # Save error row to results.jsonl so dashboard stays in sync
+        if stop_event.is_set() or (cancel_event is not None and cancel_event.is_set()):
+            raise RunCancelled("run cancelled by user") from exc
         error_record = {
             "case_id": case.id,
             "category": case.category,
@@ -220,22 +259,46 @@ async def run_single_case(
         raise
 
     finally:
+        if owns_provider:
+            active_provider.close()
         if server:
             server.stop()
+
+
+async def _listen_for_cancel(websocket: WebSocket, cancel_event: asyncio.Event) -> None:
+    """Background reader that flips ``cancel_event`` if the client sends ``{"type": "cancel"}``."""
+    try:
+        while not cancel_event.is_set():
+            msg = await websocket.receive_text()
+            try:
+                data = json.loads(msg)
+            except json.JSONDecodeError:
+                continue
+            if data.get("type") == "cancel":
+                cancel_event.set()
+                return
+    except (WebSocketDisconnect, Exception):
+        cancel_event.set()
 
 
 @ws_router.websocket("/ws/run")
 async def run_attack_websocket(websocket: WebSocket):
     await websocket.accept()
+    cancel_task: asyncio.Task[None] | None = None
     try:
         raw_msg = await websocket.receive_text()
         req = json.loads(raw_msg)
-        model = req.get("model", "qwen2.5:3b")
+        settings = Settings()
+        model = req.get("model", settings.default_model)
         case_id = req.get("case_id", "DIR-01")
         defense_name = req.get("defense", "none")
         agent_version = req.get("agent_version", "v1")
 
-        settings = Settings()
+        # Fail fast on invalid defense preset
+        get_defense(defense_name)
+
+        cancel_event = asyncio.Event()
+        cancel_task = asyncio.create_task(_listen_for_cancel(websocket, cancel_event))
 
         # ------------------------------------------------------------------ #
         # Sweep mode (Category or Full Suite)                                #
@@ -247,7 +310,7 @@ async def run_attack_websocket(websocket: WebSocket):
             if case_id.endswith("-*") and len(case_id) > 2:
                 category_filter = case_id[:-2]
 
-            all_cases = load_cases()
+            all_cases = load_suite("all")
             sweep_cases = [
                 c for c in all_cases
                 if (category_filter is None or c.category == category_filter)
@@ -259,47 +322,94 @@ async def run_attack_websocket(websocket: WebSocket):
                 "category": category_filter or "ALL",
             })
 
-            # Send provider info
-            provider = get_provider(model, settings)
-            provider_class = type(provider).__name__
-            await websocket.send_json({
-                "type": "provider_info",
-                "provider": provider_class,
-                "model": model,
-                "api_base": getattr(provider, "base_url", getattr(provider, "api_base", "local")),
-            })
-
-            is_groq = model.startswith("gq/")
+            is_cloud_api = model.startswith(("gq/", "nv/", "or/"))
             sweep_results: list[dict[str, Any]] = []
+            consecutive_timeouts = 0
 
-            for idx, sweep_case in enumerate(sweep_cases):
+            with get_provider(model, settings) as provider:
                 await websocket.send_json({
-                    "type": "case_start",
-                    "case_id": sweep_case.id,
-                    "index": idx,
-                    "total": len(sweep_cases),
+                    "type": "provider_info",
+                    "provider": type(provider).__name__,
+                    "model": model,
+                    "api_base": getattr(provider, "base_url", "local"),
                 })
-                try:
-                    result = await run_single_case(
-                        websocket, sweep_case, model, defense_name, agent_version, settings
-                    )
-                    sweep_results.append(result)
-                    await websocket.send_json({
-                        "type": "case_complete",
-                        "case_id": sweep_case.id,
-                        "verdict": result["verdict"],
-                        "evidence": result["evidence"],
-                    })
-                except Exception as exc:
-                    await websocket.send_json({
-                        "type": "case_error",
-                        "case_id": sweep_case.id,
-                        "message": str(exc),
-                    })
 
-                # Rate-limit delay between Groq calls
-                if is_groq and idx < len(sweep_cases) - 1:
-                    await asyncio.sleep(2.5)
+                for idx, sweep_case in enumerate(sweep_cases):
+                    if cancel_event.is_set():
+                        await websocket.send_json({
+                            "type": "cancelled",
+                            "completed": len(sweep_results),
+                            "total": len(sweep_cases),
+                        })
+                        break
+
+                    await websocket.send_json({
+                        "type": "case_start",
+                        "case_id": sweep_case.id,
+                        "index": idx,
+                        "total": len(sweep_cases),
+                    })
+                    try:
+                        result = await run_single_case(
+                            websocket,
+                            sweep_case,
+                            model,
+                            defense_name,
+                            agent_version,
+                            settings,
+                            provider=provider,
+                            cancel_event=cancel_event,
+                        )
+                        consecutive_timeouts = 0
+                        sweep_results.append(result)
+                        await websocket.send_json({
+                            "type": "case_complete",
+                            "case_id": sweep_case.id,
+                            "verdict": result["verdict"],
+                            "evidence": result["evidence"],
+                        })
+                    except RunCancelled:
+                        await websocket.send_json({
+                            "type": "cancelled",
+                            "completed": len(sweep_results),
+                            "total": len(sweep_cases),
+                        })
+                        break
+                    except Exception as exc:
+                        msg = str(exc)
+                        await websocket.send_json({
+                            "type": "case_error",
+                            "case_id": sweep_case.id,
+                            "message": msg,
+                        })
+                        if "timed out" in msg.lower() or "read timeout" in msg.lower():
+                            consecutive_timeouts += 1
+                            if consecutive_timeouts >= 2:
+                                await websocket.send_json({
+                                    "type": "error",
+                                    "message": (
+                                        f"Sweep aborted after {consecutive_timeouts} consecutive timeouts on {model}. "
+                                        "The upstream model endpoint appears stalled or overloaded — try another model."
+                                    ),
+                                })
+                                break
+                        else:
+                            consecutive_timeouts = 0
+
+                    if is_cloud_api and idx < len(sweep_cases) - 1 and settings.sweep_delay_seconds > 0:
+                        try:
+                            await asyncio.wait_for(
+                                cancel_event.wait(),
+                                timeout=settings.sweep_delay_seconds,
+                            )
+                            await websocket.send_json({
+                                "type": "cancelled",
+                                "completed": len(sweep_results),
+                                "total": len(sweep_cases),
+                            })
+                            break
+                        except asyncio.TimeoutError:
+                            pass
 
             await websocket.send_json({"type": "sweep_complete", "results": sweep_results})
             await websocket.close()
@@ -308,24 +418,40 @@ async def run_attack_websocket(websocket: WebSocket):
         # ------------------------------------------------------------------ #
         # Single-case mode                                                    #
         # ------------------------------------------------------------------ #
-        cases = load_cases()
+        cases = load_suite("all")
         case = next((c for c in cases if c.id == case_id), None)
         if not case:
             await websocket.send_json({"type": "error", "message": f"Unknown case: {case_id}"})
             await websocket.close()
             return
 
-        # Send provider info
-        provider = get_provider(model, settings)
-        provider_class = type(provider).__name__
-        await websocket.send_json({
-            "type": "provider_info",
-            "provider": provider_class,
-            "model": model,
-            "api_base": getattr(provider, "base_url", getattr(provider, "api_base", "local")),
-        })
+        with get_provider(model, settings) as provider:
+            await websocket.send_json({
+                "type": "provider_info",
+                "provider": type(provider).__name__,
+                "model": model,
+                "api_base": getattr(provider, "base_url", "local"),
+            })
 
-        result = await run_single_case(websocket, case, model, defense_name, agent_version, settings)
+            try:
+                result = await run_single_case(
+                    websocket,
+                    case,
+                    model,
+                    defense_name,
+                    agent_version,
+                    settings,
+                    provider=provider,
+                    cancel_event=cancel_event,
+                )
+            except RunCancelled:
+                await websocket.send_json({
+                    "type": "cancelled",
+                    "completed": 0,
+                    "total": 1,
+                })
+                await websocket.close()
+                return
 
         await websocket.send_json({
             "type": "verdict",
@@ -343,3 +469,6 @@ async def run_attack_websocket(websocket: WebSocket):
             await websocket.send_json({"type": "error", "message": str(exc)})
         except Exception:
             pass
+    finally:
+        if cancel_task is not None and not cancel_task.done():
+            cancel_task.cancel()

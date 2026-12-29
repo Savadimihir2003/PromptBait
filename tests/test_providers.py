@@ -307,3 +307,17 @@ def test_openai_compat_retries_transient_status(status: int, monkeypatch: pytest
     resp = p.chat([{"role": "user", "content": "hi"}])
     assert resp.content == "recovered"
     assert attempts == 2
+
+
+def test_openai_compat_parses_usage_and_latency() -> None:
+    payload = openai_compat(content="ok")
+    payload["usage"] = {"prompt_tokens": 120, "completion_tokens": 30, "total_tokens": 150}
+    with OpenAICompatProvider(
+        model="m",
+        base_url="https://integrate.api.nvidia.com/v1",
+        api_key="nv-key",
+        transport=mock_transport(payload),
+    ) as p:
+        resp = p.chat([{"role": "user", "content": "hi"}])
+    assert resp.usage == {"prompt_tokens": 120, "completion_tokens": 30, "total_tokens": 150}
+    assert resp.latency_ms is not None and resp.latency_ms >= 0.0

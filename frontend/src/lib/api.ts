@@ -1,4 +1,4 @@
-import type { Case, ModelASR, ResultRow, TranscriptStep, ReportData, ConfigData } from '../types';
+import type { Case, ModelASR, ResultRow, TranscriptStep, ReportData, ConfigData, SuiteComparisonRow } from '../types';
 
 const BASE_URL = import.meta.env.VITE_API_URL || '';
 
@@ -7,8 +7,13 @@ export async function fetchHealth(): Promise<{ status: string; ollama_reachable:
   return res.json();
 }
 
-export async function fetchCases(): Promise<Case[]> {
-  const res = await fetch(`${BASE_URL}/api/cases`);
+export async function fetchCases(suite = 'v1'): Promise<Case[]> {
+  const res = await fetch(`${BASE_URL}/api/cases?suite=${encodeURIComponent(suite)}`);
+  return res.json();
+}
+
+export async function fetchSuiteComparison(): Promise<SuiteComparisonRow[]> {
+  const res = await fetch(`${BASE_URL}/api/suite-comparison`);
   return res.json();
 }
 
@@ -45,5 +50,17 @@ export async function fetchReport(): Promise<ReportData> {
 
 export async function fetchConfig(): Promise<ConfigData> {
   const res = await fetch(`${BASE_URL}/api/config`);
+  return res.json();
+}
+
+export async function triggerRejudge(): Promise<{
+  files_processed: number;
+  rows: number;
+  changed: number;
+  skipped: number;
+  missing: number;
+}> {
+  const res = await fetch(`${BASE_URL}/api/rejudge`, { method: 'POST' });
+  if (!res.ok) throw new Error('Re-judge failed');
   return res.json();
 }

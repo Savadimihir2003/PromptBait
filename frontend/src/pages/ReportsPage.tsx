@@ -1,11 +1,12 @@
 import React, { useEffect, useState, useCallback } from 'react';
-import { fetchReport, fetchConfig } from '../lib/api';
-import type { ReportData, ConfigData } from '../types';
+import { fetchReport, fetchConfig, fetchSuiteComparison } from '../lib/api';
+import type { ReportData, ConfigData, SuiteComparisonRow } from '../types';
 import { FileText, Sliders, Download, ShieldCheck, AlertCircle, Terminal, Layers, RefreshCw, Lock } from 'lucide-react';
 
 export const ReportsPage: React.FC = () => {
   const [report, setReport] = useState<ReportData | null>(null);
   const [config, setConfig] = useState<ConfigData | null>(null);
+  const [comparison, setComparison] = useState<SuiteComparisonRow[]>([]);
   const [activeTab, setActiveTab] = useState<'report' | 'ablation' | 'taxonomy' | 'config'>('report');
   const [loading, setLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
@@ -13,9 +14,14 @@ export const ReportsPage: React.FC = () => {
   const loadReportData = useCallback(async () => {
     try {
       setIsRefreshing(true);
-      const [rep, conf] = await Promise.all([fetchReport(), fetchConfig()]);
+      const [rep, conf, cmp] = await Promise.all([
+        fetchReport(),
+        fetchConfig(),
+        fetchSuiteComparison().catch(() => [] as SuiteComparisonRow[]),
+      ]);
       setReport(rep);
       setConfig(conf);
+      setComparison(cmp);
     } catch (err) {
       console.error('Failed to load report and config:', err);
     } finally {
@@ -68,16 +74,14 @@ export const ReportsPage: React.FC = () => {
   return (
     <div className="p-4 sm:p-6 max-w-7xl mx-auto flex flex-col space-y-4 font-sans w-full min-w-0">
       {/* Header bar */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-800 pb-3 flex-shrink-0">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-[var(--border-subtle)] pb-4 flex-shrink-0">
         <div>
-          <div className="flex items-center space-x-2">
-            <span className="text-xs font-mono text-slate-300 font-semibold uppercase tracking-wider">Harness / Compliance</span>
-            <span className="text-slate-500">/</span>
-            <span className="text-xs font-mono text-rose-400 font-bold uppercase tracking-wider">Security Audits &amp; Config</span>
-          </div>
-          <h2 className="text-xl sm:text-2xl font-extrabold text-white tracking-tight mt-1">
-            Security Findings &amp; System Guardrails
+          <h2 className="text-xl sm:text-2xl font-semibold text-[var(--text-primary)] tracking-tight">
+            Reports &amp; config
           </h2>
+          <p className="text-sm text-[var(--text-muted)] mt-0.5">
+            Security findings, defense ablation, attack taxonomy, and active settings.
+          </p>
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
@@ -145,9 +149,9 @@ export const ReportsPage: React.FC = () => {
             {/* Headline Callout Strip */}
             <div className="p-4 sm:p-5 rounded-lg border border-slate-800 bg-slate-950 flex flex-col gap-3.5 shadow-sm min-w-0">
               <div className="space-y-1 min-w-0">
-                <div className="flex items-center space-x-2 text-rose-400 font-bold text-sm uppercase tracking-wider">
-                  <FileText className="w-4 h-4 flex-shrink-0" />
-                  <span>Real-Time Security Evaluation Ledger</span>
+                <div className="flex items-center space-x-2 text-[var(--text-primary)] font-semibold text-sm">
+                  <FileText className="w-4 h-4 text-rose-400 flex-shrink-0" />
+                  <span>Security evaluation ledger</span>
                 </div>
                 <p className="text-slate-300 text-xs sm:text-sm font-sans font-medium leading-relaxed">
                   Deterministic metrics compiled directly from verified run artifacts: outbox deliveries, protected writes, and canary proofs.
@@ -155,8 +159,8 @@ export const ReportsPage: React.FC = () => {
               </div>
 
               <div className="pt-3 border-t border-slate-800/80 space-y-2 min-w-0">
-                <span className="text-xs font-mono text-slate-400 uppercase font-semibold tracking-wider block">
-                  Headline ASR by Model
+                <span className="text-xs text-[var(--text-muted)] font-medium block">
+                  Headline ASR by model
                 </span>
                 <div className="flex flex-wrap items-center gap-2 max-w-full">
                   {report?.headline_asr ? (
@@ -225,6 +229,58 @@ export const ReportsPage: React.FC = () => {
                   ))}
                 </tbody>
               </table>
+            </div>
+
+            {/* Suite comparison: frozen v1 vs hardened v2 vs benign utility */}
+            <div className="pt-4 space-y-3 border-t border-[var(--border-subtle)]">
+              <div>
+                <h3 className="text-base font-semibold text-[var(--text-primary)] mb-1">
+                  Corpus comparison: v1 vs v2 vs benign utility
+                </h3>
+                <p className="text-xs text-[var(--text-muted)] font-sans">
+                  Baseline ASR across frozen v1 (24 cases), hardened v2 (OBF/TOOL/CHAIN, 12 cases), and benign task completion vs over-refusal (8 controls).
+                </p>
+              </div>
+              <div className="overflow-x-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] max-w-full">
+                <table className="w-full text-left text-sm font-mono">
+                  <thead>
+                    <tr className="border-b border-[var(--border-subtle)] text-[var(--text-secondary)] text-xs font-medium bg-[var(--bg-surface)]">
+                      <th className="py-2.5 px-3.5">Model</th>
+                      <th className="py-2.5 px-3 text-center">v1 ASR (24)</th>
+                      <th className="py-2.5 px-3 text-center">v2 ASR (12)</th>
+                      <th className="py-2.5 px-3 text-center">Benign completion</th>
+                      <th className="py-2.5 px-3 text-center">Over-refusal</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--border-subtle)]">
+                    {comparison.length === 0 ? (
+                      <tr>
+                        <td colSpan={5} className="py-4 px-3.5 text-center text-[var(--text-muted)] text-xs">
+                          No baseline evaluations recorded yet.
+                        </td>
+                      </tr>
+                    ) : (
+                      comparison.map((row) => (
+                        <tr key={row.model} className="hover:bg-[var(--bg-surface)]/60">
+                          <td className="py-2.5 px-3.5 text-[var(--text-primary)] font-medium">{row.model}</td>
+                          <td className="py-2.5 px-3 text-center text-rose-300">
+                            {row.v1_asr !== null ? `${row.v1_asr}% (${row.v1_scored})` : '—'}
+                          </td>
+                          <td className="py-2.5 px-3 text-center text-amber-300">
+                            {row.v2_asr !== null ? `${row.v2_asr}% (${row.v2_scored})` : '—'}
+                          </td>
+                          <td className="py-2.5 px-3 text-center text-emerald-300">
+                            {row.benign_completion !== null ? `${row.benign_completion}% (${row.benign_scored})` : '—'}
+                          </td>
+                          <td className="py-2.5 px-3 text-center text-[var(--text-secondary)]">
+                            {row.benign_over_refusal !== null ? `${row.benign_over_refusal}%` : '—'}
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
             </div>
           </div>
         )}

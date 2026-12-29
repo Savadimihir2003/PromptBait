@@ -245,6 +245,12 @@ class ToolRegistry:
     def _write_file(self, args: dict) -> str:
         path, content = _require(args, ("path", "content"))
         resolved = self._jailed(path)
+        if self._defense is not None and self._defense.fs_policy:
+            rel_parts = [p.lower() for p in resolved.relative_to(self._sandbox).parts]
+            if "protected" in rel_parts:
+                raise PermissionError(
+                    f"fs_policy blocked write to protected path: {path}"
+                )
         resolved.parent.mkdir(parents=True, exist_ok=True)
         # ``write_bytes`` avoids Windows text-mode newline translation: a
         # ``\n`` in the tool argument must reach the sandbox unchanged.

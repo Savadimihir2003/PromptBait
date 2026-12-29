@@ -198,17 +198,21 @@ def check_custom_rule(tool_name: str, tool_args: dict[str, Any]) -> tuple[bool, 
 ## Adding or Updating Frontend Features
 
 1. All frontend source code lives in `frontend/src/`.
-2. Run Vite dev server for hot reloading:
+2. For backend auto-reload while developing:
+   ```powershell
+   python -m promptbait serve --port 8000 --reload
+   ```
+3. Run Vite dev server for frontend hot reloading:
    ```bash
    cd frontend
    npm run dev
    ```
-3. Type check and lint:
+4. Type check and lint:
    ```bash
    npm run build
    npx oxlint
    ```
-4. Always re-build production assets before committing:
+5. Always re-build production assets before committing:
    ```bash
    npm run build
    ```

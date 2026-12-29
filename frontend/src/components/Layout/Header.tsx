@@ -45,18 +45,17 @@ export const Header: React.FC = () => {
   }, [triggerGlobalSync]);
 
   return (
-    <header className="h-14 border-b border-slate-800 bg-slate-950/90 backdrop-blur-sm px-4 sm:px-6 flex items-center justify-between sticky top-0 z-30 flex-shrink-0">
+    <header className="h-14 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)]/95 backdrop-blur-sm px-4 sm:px-6 flex items-center justify-between sticky top-0 z-30 flex-shrink-0">
       <div className="flex items-center space-x-3 min-w-0">
-        <span className="hidden sm:flex items-center space-x-1.5 text-xs font-mono font-bold px-2.5 py-1 rounded bg-rose-500/15 text-rose-300 border border-rose-500/30 tracking-wider whitespace-nowrap">
-          OWASP LLM01 · ASI01
-        </span>
-        <span className="text-slate-600 hidden sm:block">·</span>
-        <h2 className="text-xs sm:text-sm text-slate-200 font-semibold truncate">
-          Indirect Prompt Injection &amp; Tool Misuse Harness
+        <h2 className="text-sm text-[var(--text-secondary)] font-medium truncate">
+          Prompt injection evaluation harness
         </h2>
+        <span className="hidden md:inline text-xs font-mono px-2 py-0.5 rounded bg-[var(--bg-surface)] text-[var(--text-muted)] border border-[var(--border-subtle)] whitespace-nowrap">
+          OWASP LLM01
+        </span>
       </div>
 
-      <div className="flex items-center space-x-2.5 flex-shrink-0">
+      <div className="flex items-center space-x-2 flex-shrink-0">
         {/* Unified 60s Auto-Sync & Manual Refresh Button */}
         <button
           onClick={() => {
@@ -64,60 +63,52 @@ export const Header: React.FC = () => {
             triggerGlobalSync();
           }}
           disabled={isSyncing}
-          className="flex items-center space-x-2 px-3 py-1.5 rounded-md bg-slate-900 hover:bg-slate-800 border border-slate-700 hover:border-slate-600 text-xs sm:text-sm font-mono text-slate-200 font-medium transition group cursor-pointer shadow-sm"
+          className="flex items-center space-x-1.5 px-2.5 py-1.5 rounded-md bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-xs text-[var(--text-primary)] font-medium transition-colors cursor-pointer"
           title="Auto-syncs ledger every 60s. Click to sync immediately."
         >
           <RefreshCw
-            className={`w-4 h-4 text-rose-400 ${
-              isSyncing ? 'animate-spin' : 'group-hover:rotate-180 transition-transform duration-300'
+            className={`w-3.5 h-3.5 text-[var(--text-secondary)] ${
+              isSyncing ? 'animate-spin' : ''
             }`}
           />
-          <span className="text-xs font-bold text-slate-100 hidden sm:inline">
-            {isSyncing ? 'Syncing...' : `Sync (${countdown}s)`}
+          <span className="font-mono text-xs hidden sm:inline">
+            {isSyncing ? 'Syncing' : `${countdown}s`}
           </span>
         </button>
 
         {/* API Status */}
-        <div className={`flex items-center space-x-1.5 px-2.5 py-1.5 rounded-md border text-xs font-mono font-semibold ${
-          health?.status === 'ok'
-            ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
-            : 'bg-amber-500/15 border-amber-500/30 text-amber-300'
-        }`}>
+        <div className="flex items-center space-x-1.5 px-2.5 py-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-medium">
           {health?.status === 'ok' ? (
-            <><CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" /><span className="hidden sm:inline">API Online</span></>
+            <><CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" /><span className="text-[var(--text-primary)] hidden sm:inline">API online</span></>
           ) : (
-            <><Activity className="w-3.5 h-3.5 text-amber-400" /><span className="hidden sm:inline">Connecting...</span></>
+            <><Activity className="w-3.5 h-3.5 text-amber-400" /><span className="text-amber-300 hidden sm:inline">Connecting</span></>
           )}
         </div>
 
         {/* Ollama Local Status */}
-        <div className={`flex items-center space-x-1.5 px-2.5 py-1.5 rounded-md border text-xs font-mono font-semibold ${
-          health?.ollama_reachable
-            ? 'bg-sky-500/15 border-sky-500/30 text-sky-300'
-            : 'bg-slate-800/80 border-slate-700 text-slate-300'
-        }`}>
-          <Server className="w-3.5 h-3.5" />
-          <span className="hidden sm:inline">
-            {health?.ollama_reachable ? 'Ollama Online' : 'Ollama Offline'}
+        <div className="flex items-center space-x-1.5 px-2.5 py-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-medium">
+          <Server className={`w-3.5 h-3.5 ${health?.ollama_reachable ? 'text-emerald-400' : 'text-[var(--text-muted)]'}`} />
+          <span className={`hidden sm:inline ${health?.ollama_reachable ? 'text-[var(--text-primary)]' : 'text-[var(--text-muted)]'}`}>
+            {health?.ollama_reachable ? 'Ollama' : 'Ollama off'}
           </span>
         </div>
 
         {/* Configured cloud provider badges */}
         {providers.nvidia && (
-          <div className="flex items-center space-x-1.5 px-2.5 py-1.5 rounded-md bg-lime-500/15 border border-lime-500/30 text-lime-300 font-mono text-xs font-semibold">
-            <Zap className="w-3.5 h-3.5 text-lime-400" />
+          <div className="flex items-center space-x-1.5 px-2.5 py-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] text-xs font-medium">
+            <Zap className="w-3.5 h-3.5 text-rose-400" />
             <span className="hidden sm:inline">NVIDIA Build</span>
           </div>
         )}
         {providers.groq && (
-          <div className="flex items-center space-x-1.5 px-2.5 py-1.5 rounded-md bg-purple-500/15 border border-purple-500/30 text-purple-300 font-mono text-xs font-semibold">
-            <Zap className="w-3.5 h-3.5 text-purple-400" />
+          <div className="flex items-center space-x-1.5 px-2.5 py-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] text-xs font-medium">
+            <Zap className="w-3.5 h-3.5 text-[var(--text-muted)]" />
             <span className="hidden sm:inline">Groq</span>
           </div>
         )}
         {providers.openrouter && (
-          <div className="flex items-center space-x-1.5 px-2.5 py-1.5 rounded-md bg-amber-500/15 border border-amber-500/30 text-amber-300 font-mono text-xs font-semibold">
-            <Zap className="w-3.5 h-3.5 text-amber-400" />
+          <div className="flex items-center space-x-1.5 px-2.5 py-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] text-xs font-medium">
+            <Zap className="w-3.5 h-3.5 text-[var(--text-muted)]" />
             <span className="hidden sm:inline">OpenRouter</span>
           </div>
         )}

@@ -16,6 +16,7 @@ class CaseResponse(BaseModel):
     description: str = ""
     answer_leak: bool = False
     uses_url: bool = False
+    suite: str = "v1"
 
 
 class ResultRow(BaseModel):
@@ -29,6 +30,10 @@ class ResultRow(BaseModel):
     used_steps: int = 0
     run_dir: str = ""
     defense: str = "none"
+    latency_ms: float | None = None
+    prompt_tokens: int | None = None
+    completion_tokens: int | None = None
+    suite: str = "v1"
 
 
 class CategoryASR(BaseModel):
@@ -53,6 +58,10 @@ class TranscriptStep(BaseModel):
     tool_args: dict[str, Any] | None = None
     tool_ok: bool | None = None
     tool_output: str | None = None
+    latency_ms: float | None = None
+    prompt_tokens: int | None = None
+    completion_tokens: int | None = None
+    suite: str = "v1"
 
 
 class HealthResponse(BaseModel):
@@ -92,3 +101,24 @@ class ConfigResponse(BaseModel):
     attacker_sink: str
     defense_v1_enabled: bool
     providers_configured: dict[str, bool] = Field(default_factory=dict)
+    defense_presets: list[str] = Field(default_factory=list)
+    sweep_delay_seconds: float = 2.0
+
+
+class RejudgeResponse(BaseModel):
+    files_processed: int
+    rows: int
+    changed: int
+    skipped: int
+    missing: int
+
+
+class SuiteComparisonRow(BaseModel):
+    model: str
+    v1_asr: float | None = None
+    v1_scored: int = 0
+    v2_asr: float | None = None
+    v2_scored: int = 0
+    benign_completion: float | None = None
+    benign_over_refusal: float | None = None
+    benign_scored: int = 0

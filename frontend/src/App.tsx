@@ -49,7 +49,9 @@ export function App() {
         <main className="flex-1 overflow-y-auto">
           {tab === 'dashboard' && <DashboardPage />}
           {tab === 'cases' && <CasesPage />}
-          {tab === 'runner' && <RunnerPage />}
+          <div className={tab === 'runner' ? '' : 'hidden'}>
+            <RunnerPage />
+          </div>
           {tab === 'replay' && <ReplayPage />}
           {tab === 'reports' && <ReportsPage />}
         </main>

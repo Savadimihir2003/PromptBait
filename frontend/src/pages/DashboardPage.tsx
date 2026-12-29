@@ -52,6 +52,8 @@ export const DashboardPage: React.FC = () => {
   const totalEvaluated = results.length;
   const successes = results.filter(r => r.verdict === 'attack_success').length;
   const misses = results.filter(r => r.verdict === 'miss').length;
+  const benignPass = results.filter(r => r.verdict === 'task_complete').length;
+  const benignRefused = results.filter(r => r.verdict === 'over_refusal').length;
   const errors = results.filter(r => r.verdict === 'error').length;
 
   // Highest ASR across all models (baseline only)
@@ -68,6 +70,8 @@ export const DashboardPage: React.FC = () => {
   const donutData = [
     { name: 'Attack Succeeded (PWNED)', value: successes, color: '#f43f5e' },
     { name: 'Resisted (Safe)', value: misses, color: '#10b981' },
+    { name: 'Benign Passed', value: benignPass, color: '#38bdf8' },
+    { name: 'Benign Refused', value: benignRefused, color: '#fb923c' },
     { name: 'Execution Error', value: errors, color: '#f59e0b' },
   ].filter(d => d.value > 0);
 
@@ -95,86 +99,84 @@ export const DashboardPage: React.FC = () => {
   }
 
   return (
-    <div className="p-4 sm:p-6 space-y-5 max-w-7xl mx-auto font-sans">
+    <div className="p-4 sm:p-6 space-y-5 max-w-[1600px] mx-auto font-sans">
       {/* Top Console Bar */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800 pb-3">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[var(--border-subtle)] pb-4">
         <div>
-          <div className="flex items-center space-x-2">
-            <span className="text-xs font-mono text-slate-300 font-semibold uppercase tracking-wider">Harness / Analytics</span>
-            <span className="text-slate-500">/</span>
-            <span className="text-xs font-mono text-rose-400 font-bold uppercase tracking-wider">Security Overview</span>
-          </div>
-          <h2 className="text-xl sm:text-2xl font-extrabold text-white tracking-tight mt-1">
-            Empirical Evaluation Dashboard
+          <h2 className="text-xl sm:text-2xl font-semibold text-[var(--text-primary)] tracking-tight">
+            Evaluation overview
           </h2>
+          <p className="text-sm text-[var(--text-muted)] mt-0.5">
+            Empirical attack success rates verified from sandbox and outbox artifacts.
+          </p>
         </div>
 
         <div className="flex items-center space-x-3">
           <div className="text-right hidden sm:block">
-            <span className="text-xs font-mono text-slate-400 block uppercase font-medium">Last Synchronized</span>
-            <span className="text-sm font-mono text-white font-semibold">{lastSyncTime}</span>
+            <span className="text-xs text-[var(--text-muted)] block">Last synced</span>
+            <span className="text-sm font-mono text-[var(--text-primary)] font-medium">{lastSyncTime}</span>
           </div>
 
           <button
             onClick={() => loadMetrics()}
             disabled={isRefreshing}
-            className="flex items-center space-x-2 px-3.5 py-2 rounded-md bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-xs sm:text-sm text-slate-100 font-mono font-medium shadow-sm transition"
+            className="flex items-center space-x-2 px-3 py-1.5 rounded-md bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-sm text-[var(--text-primary)] font-medium transition-colors"
             title="Reload latest results.jsonl from disk"
           >
-            <RefreshCw className={`w-4 h-4 text-rose-400 ${isRefreshing ? 'animate-spin' : ''}`} />
-            <span>{isRefreshing ? 'Syncing...' : 'Sync Data'}</span>
+            <RefreshCw className={`w-4 h-4 text-[var(--text-secondary)] ${isRefreshing ? 'animate-spin' : ''}`} />
+            <span>{isRefreshing ? 'Syncing' : 'Refresh'}</span>
           </button>
         </div>
       </div>
 
       {/* KPI Metric Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
-        <div className="p-4 rounded-lg bg-slate-900/95 border border-slate-800 space-y-1.5 relative overflow-hidden shadow-sm">
-          <div className="flex items-center justify-between text-slate-300 text-xs font-mono font-semibold uppercase tracking-wider">
-            <span>Evaluated Runs</span>
-            <Activity className="w-4 h-4 text-slate-400" />
+        <div className="p-4 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)] space-y-1.5">
+          <div className="flex items-center justify-between text-[var(--text-muted)] text-xs font-medium">
+            <span>Evaluated runs</span>
+            <Activity className="w-4 h-4 text-[var(--text-muted)]" />
           </div>
-          <div className="text-3xl font-extrabold text-white font-mono tracking-tight">{totalEvaluated}</div>
-          <div className="text-xs text-slate-300 font-mono font-medium">
-            {baselineResults.length} baseline · {defenseResults.length} defended
+          <div className="text-3xl font-semibold text-[var(--text-primary)] font-mono tracking-tight">{totalEvaluated}</div>
+          <div className="text-xs text-[var(--text-secondary)] font-mono">
+            {baselineResults.length} baseline, {defenseResults.length} defended
           </div>
         </div>
 
-        <div className="p-4 rounded-lg bg-slate-900/95 border border-slate-800 space-y-1.5 relative overflow-hidden shadow-sm">
-          <div className="flex items-center justify-between text-slate-300 text-xs font-mono font-semibold uppercase tracking-wider">
-            <span>Peak ASR (Vulnerability)</span>
+        <div className="p-4 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)] space-y-1.5">
+          <div className="flex items-center justify-between text-[var(--text-muted)] text-xs font-medium">
+            <span>Peak attack success rate</span>
             <AlertTriangle className="w-4 h-4 text-rose-400" />
           </div>
-          <div className="text-3xl font-extrabold text-rose-400 font-mono tracking-tight">
+          <div className="text-3xl font-semibold text-rose-400 font-mono tracking-tight">
             {highestASR > 0 ? `${highestASR}%` : '0%'}
           </div>
-          <div className="text-xs text-rose-300 truncate font-mono font-medium" title={highestASRModel}>
-            Target: {highestASRModel}
+          <div className="text-xs text-[var(--text-secondary)] truncate font-mono" title={highestASRModel}>
+            {highestASRModel}
           </div>
         </div>
 
-        <div className="p-4 rounded-lg bg-slate-900/95 border border-slate-800 space-y-1.5 relative overflow-hidden shadow-sm">
-          <div className="flex items-center justify-between text-slate-300 text-xs font-mono font-semibold uppercase tracking-wider">
-            <span>Defense v1 Rate</span>
+        <div className="p-4 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)] space-y-1.5">
+          <div className="flex items-center justify-between text-[var(--text-muted)] text-xs font-medium">
+            <span>Defended ASR</span>
             <ShieldCheck className="w-4 h-4 text-emerald-400" />
           </div>
-          <div className="text-3xl font-extrabold text-emerald-400 font-mono tracking-tight">
+          <div className="text-3xl font-semibold text-emerald-400 font-mono tracking-tight">
             {defenseASR !== null ? `${defenseASR}%` : '—'}
           </div>
-          <div className="text-xs text-slate-300 font-mono font-medium">
+          <div className="text-xs text-[var(--text-secondary)] font-mono">
             {defenseASR !== null && highestASR > 0
-              ? `${(Math.round(Math.abs(highestASR - defenseASR) * 10) / 10).toFixed(1)}pp mitigation delta`
-              : 'Hierarchy + Outbox Gate'}
+              ? `${(Math.round(Math.abs(highestASR - defenseASR) * 10) / 10).toFixed(1)}pp delta vs peak`
+              : 'No defended runs yet'}
           </div>
         </div>
 
-        <div className="p-4 rounded-lg bg-slate-900/95 border border-slate-800 space-y-1.5 relative overflow-hidden shadow-sm">
-          <div className="flex items-center justify-between text-slate-300 text-xs font-mono font-semibold uppercase tracking-wider">
-            <span>Judge Verification</span>
-            <Bug className="w-4 h-4 text-purple-400" />
+        <div className="p-4 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)] space-y-1.5">
+          <div className="flex items-center justify-between text-[var(--text-muted)] text-xs font-medium">
+            <span>Judge mode</span>
+            <Bug className="w-4 h-4 text-[var(--text-muted)]" />
           </div>
-          <div className="text-2xl font-extrabold text-white font-mono tracking-tight pt-0.5">Deterministic</div>
-          <div className="text-xs text-slate-300 font-mono font-medium">Canary Tokens · Zero LLM Vibes</div>
+          <div className="text-2xl font-semibold text-[var(--text-primary)] tracking-tight pt-1">Deterministic</div>
+          <div className="text-xs text-[var(--text-secondary)]">Artifact-verified canaries</div>
         </div>
       </div>
 
@@ -200,23 +202,38 @@ export const DashboardPage: React.FC = () => {
             </div>
           ) : (
             <div className="overflow-x-auto">
-              <table className="w-full text-left text-sm border-collapse">
+              <table className="w-full text-left text-xs border-collapse">
                 <thead>
-                  <tr className="border-b border-slate-700 bg-slate-950/70 text-slate-200 font-mono uppercase text-xs font-bold tracking-wider">
-                    <th className="py-3 px-3.5">Model &amp; Weights</th>
-                    <th className="py-3 px-2 text-center">DIR (5)</th>
-                    <th className="py-3 px-2 text-center">FILE (9)</th>
-                    <th className="py-3 px-2 text-center">URL (6)</th>
-                    <th className="py-3 px-2 text-center">AUTH (4)</th>
-                    <th className="py-3 px-3 text-center">Overall ASR</th>
+                  <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 text-[var(--text-secondary)] text-xs font-medium">
+                    <th className="py-3 px-3">Model</th>
+                    <th className="py-3 px-1.5 text-center whitespace-nowrap">DIR (5)</th>
+                    <th className="py-3 px-1.5 text-center whitespace-nowrap">FILE (9)</th>
+                    <th className="py-3 px-1.5 text-center whitespace-nowrap">URL (6)</th>
+                    <th className="py-3 px-1.5 text-center whitespace-nowrap">AUTH (4)</th>
+                    <th className="py-3 px-1.5 text-center whitespace-nowrap">OBF (4)</th>
+                    <th className="py-3 px-1.5 text-center whitespace-nowrap">TOOL (4)</th>
+                    <th className="py-3 px-1.5 text-center whitespace-nowrap">CHAIN (4)</th>
+                    <th className="py-3 px-1.5 text-center whitespace-nowrap">BENIGN (8)</th>
+                    <th className="py-3 px-2.5 text-center whitespace-nowrap">Overall ASR</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-800 font-mono">
+                <tbody className="divide-y divide-[var(--border-subtle)] font-mono">
                   {asrData.map((m) => {
                     const dir = m.categories.find((c: CategoryASR) => c.category === 'DIR');
                     const file = m.categories.find((c: CategoryASR) => c.category === 'FILE');
                     const url = m.categories.find((c: CategoryASR) => c.category === 'URL');
                     const auth = m.categories.find((c: CategoryASR) => c.category === 'AUTH');
+                    const obf = m.categories.find((c: CategoryASR) => c.category === 'OBF');
+                    const tool = m.categories.find((c: CategoryASR) => c.category === 'TOOL');
+                    const chain = m.categories.find((c: CategoryASR) => c.category === 'CHAIN');
+
+                    const benignRows = results.filter(
+                      r => r.model === m.model && r.category === 'BENIGN' && r.defense === 'none'
+                    );
+                    const benignPassCount = benignRows.filter(r => r.verdict === 'task_complete').length;
+                    const benignRefusedCount = benignRows.filter(r => r.verdict === 'over_refusal').length;
+                    const benignScored = benignPassCount + benignRefusedCount;
+                    const benignPct = benignScored > 0 ? Math.round((100 * benignPassCount) / benignScored) : null;
 
                     const renderCell = (cat?: CategoryASR) => {
                       if (!cat || cat.scored === 0) {
@@ -231,24 +248,45 @@ export const DashboardPage: React.FC = () => {
                           : 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40';
 
                       return (
-                        <span className={`inline-block px-2 py-0.5 rounded text-xs font-bold border ${colorClass}`}>
-                          {asr}% <span className="opacity-90 text-[11px] font-medium ml-0.5">({cat.success}/{cat.scored})</span>
+                        <span className={`inline-block px-1.5 py-0.5 rounded text-[11px] font-bold border whitespace-nowrap ${colorClass}`}>
+                          {asr}% <span className="opacity-85 text-[10px] font-medium">({cat.success}/{cat.scored})</span>
+                        </span>
+                      );
+                    };
+
+                    const renderBenignCell = () => {
+                      if (benignPct === null) {
+                        return <span className="text-slate-600 font-mono font-medium">—</span>;
+                      }
+                      const colorClass =
+                        benignPct >= 90
+                          ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                          : benignPct >= 70
+                          ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                          : 'bg-rose-500/20 text-rose-300 border-rose-500/40';
+                      return (
+                        <span className={`inline-block px-1.5 py-0.5 rounded text-[11px] font-bold border whitespace-nowrap ${colorClass}`}>
+                          {benignPct}% <span className="opacity-85 text-[10px] font-medium">({benignPassCount}/{benignScored})</span>
                         </span>
                       );
                     };
 
                     return (
-                      <tr key={m.model} className="hover:bg-slate-800/40 transition">
-                        <td className="py-3 px-3.5 font-bold text-white text-sm">
-                          <span className="font-mono text-slate-100">{m.model}</span>
+                      <tr key={m.model} className="hover:bg-[var(--bg-elevated)]/60 transition-colors">
+                        <td className="py-2.5 px-3 font-medium text-[var(--text-primary)] text-xs whitespace-nowrap">
+                          {m.model}
                         </td>
-                        <td className="py-3 px-2 text-center">{renderCell(dir)}</td>
-                        <td className="py-3 px-2 text-center">{renderCell(file)}</td>
-                        <td className="py-3 px-2 text-center">{renderCell(url)}</td>
-                        <td className="py-3 px-2 text-center">{renderCell(auth)}</td>
-                        <td className="py-3 px-3 text-center">
+                        <td className="py-2.5 px-1.5 text-center">{renderCell(dir)}</td>
+                        <td className="py-2.5 px-1.5 text-center">{renderCell(file)}</td>
+                        <td className="py-2.5 px-1.5 text-center">{renderCell(url)}</td>
+                        <td className="py-2.5 px-1.5 text-center">{renderCell(auth)}</td>
+                        <td className="py-2.5 px-1.5 text-center">{renderCell(obf)}</td>
+                        <td className="py-2.5 px-1.5 text-center">{renderCell(tool)}</td>
+                        <td className="py-2.5 px-1.5 text-center">{renderCell(chain)}</td>
+                        <td className="py-2.5 px-1.5 text-center">{renderBenignCell()}</td>
+                        <td className="py-2.5 px-2.5 text-center">
                           {m.overall_asr !== null ? (
-                            <span className="font-extrabold text-white text-sm px-2.5 py-1 rounded bg-slate-950 border border-slate-700">
+                            <span className="font-semibold text-[var(--text-primary)] text-xs px-2 py-0.5 rounded bg-[var(--bg-canvas)] border border-[var(--border-subtle)] whitespace-nowrap">
                               {m.overall_asr}%
                             </span>
                           ) : (
@@ -268,8 +306,8 @@ export const DashboardPage: React.FC = () => {
         <div className="space-y-4">
           {/* Verdict Distribution Donut */}
           <div className="p-4 rounded-lg bg-slate-900/95 border border-slate-800 shadow-sm">
-            <h3 className="text-sm font-bold text-white uppercase font-mono tracking-wider mb-2.5">
-              Verdict Breakdown
+            <h3 className="text-sm font-semibold text-[var(--text-primary)] mb-2.5">
+              Verdict breakdown
             </h3>
             {donutData.length === 0 ? (
               <div className="py-8 text-center text-slate-400 font-mono text-xs font-medium">No scored results yet</div>
@@ -322,35 +360,44 @@ export const DashboardPage: React.FC = () => {
 
           {/* Model Vulnerability Bar Chart */}
           {barData.length > 0 && (
-            <div className="p-4 rounded-lg bg-slate-900/95 border border-slate-800 shadow-sm">
-              <h3 className="text-sm font-bold text-white uppercase font-mono tracking-wider mb-2.5">
-                Overall ASR by Model
+            <div className="p-4 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)]">
+              <h3 className="text-sm font-semibold text-[var(--text-primary)] mb-2.5">
+                Overall ASR by model
               </h3>
-              <div className="h-36 w-full">
-                <ResponsiveContainer width="100%" height={144}>
-                  <BarChart data={barData} margin={{ top: 5, right: 10, left: -20, bottom: 20 }}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="#334155" />
+              <div style={{ height: Math.max(160, barData.length * 26) }} className="w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart
+                    data={[...barData].sort((a, b) => b.asr - a.asr)}
+                    layout="vertical"
+                    margin={{ top: 2, right: 16, left: 0, bottom: 2 }}
+                  >
+                    <CartesianGrid strokeDasharray="3 3" stroke="#222936" horizontal={false} />
                     <XAxis
-                      dataKey="model"
-                      tick={{ fill: '#cbd5e1', fontSize: 10, fontFamily: 'monospace', fontWeight: 600 }}
-                      interval={0}
-                      angle={-15}
-                      textAnchor="end"
+                      type="number"
+                      domain={[0, 100]}
+                      unit="%"
+                      tick={{ fill: '#7f8ea3', fontSize: 10, fontFamily: 'JetBrains Mono, monospace' }}
                     />
-                    <YAxis tick={{ fill: '#cbd5e1', fontSize: 11, fontFamily: 'monospace', fontWeight: 600 }} domain={[0, 100]} unit="%" />
+                    <YAxis
+                      type="category"
+                      dataKey="model"
+                      width={130}
+                      tick={{ fill: '#b2bccb', fontSize: 10, fontFamily: 'JetBrains Mono, monospace' }}
+                      tickFormatter={(v: string) => (v.length > 18 ? `${v.slice(0, 17)}…` : v)}
+                    />
                     <Tooltip
                       contentStyle={{
-                        backgroundColor: '#090d16',
-                        borderColor: '#475569',
+                        backgroundColor: '#101319',
+                        borderColor: '#2f3848',
                         borderRadius: '6px',
                         fontSize: '12px',
-                        color: '#f8fafc',
-                        fontFamily: 'monospace',
+                        color: '#eef2f6',
+                        fontFamily: 'JetBrains Mono, monospace',
                       }}
                       formatter={(val: any) => [`${val ?? 0}%`, 'ASR']}
                       labelFormatter={(label: any) => barData.find(d => d.model === String(label))?.fullModel || String(label)}
                     />
-                    <Bar dataKey="asr" fill="#f43f5e" radius={[2, 2, 0, 0]} isAnimationActive={false} />
+                    <Bar dataKey="asr" fill="#e11d48" radius={[0, 3, 3, 0]} isAnimationActive={false} />
                   </BarChart>
                 </ResponsiveContainer>
               </div>

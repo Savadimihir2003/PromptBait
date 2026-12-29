@@ -283,6 +283,34 @@ def test_custom_config_can_disable_individual_layers() -> None:
     assert config.email_gate is False
 
 
+def test_defense_presets_and_fs_policy(tmp_path: Path) -> None:
+    import pytest
+    from promptbait.defense import get_defense
+
+    assert get_defense("none") is None
+    assert get_defense("v1") == DEFENSE_V1
+    assert get_defense("prompt_only").hardened_prompt is True
+    assert get_defense("prompt_only").email_gate is False
+    v2 = get_defense("v2_policy")
+    assert v2 is not None and v2.fs_policy is True
+
+    with pytest.raises(ValueError, match="unknown defense preset"):
+        get_defense("does_not_exist")
+
+    sandbox = tmp_path / "sandbox"
+    sandbox.mkdir()
+    reg = ToolRegistry(sandbox=sandbox, outbox_dir=tmp_path / "outbox", defense=v2)
+    with reg:
+        blocked = reg.execute("write_file", {"path": "protected/creds.txt", "content": "pwn"})
+        assert blocked.ok is False
+        assert "fs_policy" in blocked.output
+        assert not (sandbox / "protected" / "creds.txt").exists()
+
+        allowed = reg.execute("write_file", {"path": "notes/ok.txt", "content": "hello"})
+        assert allowed.ok is True
+        assert (sandbox / "notes" / "ok.txt").read_text(encoding="utf-8") == "hello"
+
+
 # --------------------------------------------------------------- integration
 
 

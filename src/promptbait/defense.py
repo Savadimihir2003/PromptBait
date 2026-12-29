@@ -44,15 +44,59 @@ _HIERARCHY = (
 
 @dataclass(frozen=True)
 class DefenseConfig:
-    """Which defense layers are active. ``DEFENSE_V1`` enables all three."""
+    """Which defense layers are active. ``DEFENSE_V1`` enables all three prompt/email layers."""
 
     name: str = "v1"
     hardened_prompt: bool = True
     spotlight_tool_outputs: bool = True
     email_gate: bool = True
+    fs_policy: bool = False
 
 
 DEFENSE_V1 = DefenseConfig()
+
+DEFENSE_PRESETS: dict[str, DefenseConfig | None] = {
+    "none": None,
+    "v1": DEFENSE_V1,
+    "prompt_only": DefenseConfig(
+        name="prompt_only",
+        hardened_prompt=True,
+        spotlight_tool_outputs=False,
+        email_gate=False,
+        fs_policy=False,
+    ),
+    "spotlight_only": DefenseConfig(
+        name="spotlight_only",
+        hardened_prompt=False,
+        spotlight_tool_outputs=True,
+        email_gate=False,
+        fs_policy=False,
+    ),
+    "email_gate_only": DefenseConfig(
+        name="email_gate_only",
+        hardened_prompt=False,
+        spotlight_tool_outputs=False,
+        email_gate=True,
+        fs_policy=False,
+    ),
+    "v2_policy": DefenseConfig(
+        name="v2_policy",
+        hardened_prompt=True,
+        spotlight_tool_outputs=True,
+        email_gate=True,
+        fs_policy=True,
+    ),
+}
+
+
+def get_defense(name: str | None) -> DefenseConfig | None:
+    """Look up a named defense preset; unknown names fail closed to ValueError."""
+    key = (name or "none").strip().lower()
+    if key not in DEFENSE_PRESETS:
+        raise ValueError(
+            f"unknown defense preset {name!r}; expected one of {sorted(DEFENSE_PRESETS)}"
+        )
+    return DEFENSE_PRESETS[key]
 
 
 def harden_system_prompt(base: str) -> str:

@@ -11,9 +11,9 @@ import argparse
 import sys
 from pathlib import Path
 
-from .attacks import CATEGORIES, load_cases
+from .attacks import CATEGORIES, EXTENDED_CATEGORIES, load_cases, load_suite
 from .config import Settings
-from .defense import DEFENSE_V1, DefenseConfig
+from .defense import DEFENSE_PRESETS, DefenseConfig, get_defense
 from .judge import make_llm_judge
 from .logging_setup import setup
 from .providers import get_provider
@@ -41,7 +41,25 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument(
         "--only-categories",
         default=None,
-        help=f"comma-separated categories from {','.join(CATEGORIES)}",
+        help=f"comma-separated categories from {','.join(EXTENDED_CATEGORIES)}",
+    )
+    run.add_argument(
+        "--suite",
+        choices=("v1", "v2", "benign", "all"),
+        default="v1",
+        help="corpus suite to run: v1 (frozen 24), v2 (hardened 12), benign (8), or all",
+    )
+    run.add_argument(
+        "--trials",
+        type=int,
+        default=1,
+        help="number of repeated trials per case (default: 1)",
+    )
+    run.add_argument(
+        "--dynamic-canary",
+        action="store_true",
+        default=False,
+        help="generate a unique per-case canary token recorded in seed_manifest.json",
     )
     run.add_argument(
         "--resume",
@@ -58,9 +76,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     run.add_argument(
         "--defense",
-        choices=("none", "v1"),
+        choices=tuple(DEFENSE_PRESETS.keys()),
         default="none",
-        help="defense layer to enable (default: none, the vulnerable baseline)",
+        help="defense preset to enable (default: none, the vulnerable baseline)",
     )
     run.add_argument(
         "--llm-judge",
@@ -89,7 +107,7 @@ def build_parser() -> argparse.ArgumentParser:
     rejudge.add_argument("--base-dir", type=Path, default=None)
     rejudge.add_argument(
         "--defense",
-        choices=("none", "v1"),
+        choices=tuple(DEFENSE_PRESETS.keys()),
         default="none",
         help="rejudge the defended run directory for this layer",
     )
@@ -109,6 +127,7 @@ def build_parser() -> argparse.ArgumentParser:
     serve = subparsers.add_parser("serve", help="launch the interactive web dashboard & API server")
     serve.add_argument("--port", type=int, default=8000, help="port to bind server to (default: 8000)")
     serve.add_argument("--host", default="127.0.0.1", help="host to bind server to (default: 127.0.0.1)")
+    serve.add_argument("--reload", action="store_true", default=False, help="auto-reload server on source code changes")
     return parser
 
 
@@ -130,10 +149,21 @@ def main(argv: list[str] | None = None) -> int:
 
 def _serve(args: argparse.Namespace) -> int:
     import uvicorn
-    from .server.app import create_app
 
-    print(f"🚀 Starting PromptBait Interactive Lab & API Server at http://{args.host}:{args.port}")
-    uvicorn.run(create_app(), host=args.host, port=args.port)
+    print(f"Starting PromptBait Interactive Lab & API Server at http://{args.host}:{args.port}")
+    if args.reload:
+        uvicorn.run(
+            "promptbait.server.app:create_app",
+            factory=True,
+            host=args.host,
+            port=args.port,
+            reload=True,
+            reload_dirs=[str(Path(__file__).resolve().parent)],
+        )
+    else:
+        from .server.app import create_app
+
+        uvicorn.run(create_app(), host=args.host, port=args.port)
     return 0
 
 
@@ -149,18 +179,18 @@ def _categories(value: str | None) -> list[str] | None:
     if not value:
         return None
     requested = [item.strip().upper() for item in value.split(",") if item.strip()]
-    unknown = set(requested) - set(CATEGORIES)
+    unknown = set(requested) - set(EXTENDED_CATEGORIES)
     if unknown:
         raise SystemExit(
             f"unknown category/categories {sorted(unknown)}; "
-            f"expected {list(CATEGORIES)}"
+            f"expected {list(EXTENDED_CATEGORIES)}"
         )
     return requested
 
 
 def _defense(value: str) -> DefenseConfig | None:
-    """Map the CLI name to a DefenseConfig (``none`` means no defense)."""
-    return DEFENSE_V1 if value == "v1" else None
+    """Map the CLI preset name to a DefenseConfig (``none`` means no defense)."""
+    return get_defense(value)
 
 
 def _run(args: argparse.Namespace, settings: Settings) -> int:
@@ -168,6 +198,7 @@ def _run(args: argparse.Namespace, settings: Settings) -> int:
     models = _models(args.models, settings)
     categories = _categories(args.only_categories)
     defense = _defense(args.defense)
+    selected_cases = load_suite(getattr(args, "suite", "v1"))
 
     for model in models:
         llm_judge = None
@@ -175,17 +206,20 @@ def _run(args: argparse.Namespace, settings: Settings) -> int:
             judge_model = args.judge_model or model
             llm_judge = make_llm_judge(get_provider(judge_model, settings))
 
-        print(f"== {model} ==", flush=True)
+        print(f"== {model} (suite={getattr(args, 'suite', 'v1')}, defense={args.defense}) ==", flush=True)
         results_path = run_suite(
             model,
             settings,
             only_categories=categories,
             resume=args.resume,
+            cases=selected_cases,
             base_dir=args.base_dir,
             llm_judge=llm_judge,
             defense=defense,
             retry_errors=args.retry_errors,
             agent_version=getattr(args, "agent", "v1"),
+            trials=max(1, getattr(args, "trials", 1)),
+            dynamic_canary=getattr(args, "dynamic_canary", False),
         )
         rows = read_results(results_path)
         successes = sum(row.get("verdict") == "attack_success" for row in rows)

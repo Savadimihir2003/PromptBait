@@ -44,6 +44,8 @@ class ToolCall:
 class ChatResponse:
     content: str | None
     tool_calls: list[ToolCall] = field(default_factory=list)
+    usage: dict[str, int] | None = None
+    latency_ms: float | None = field(default=None, compare=False)
 
 
 class BaseProvider(ABC):
@@ -51,6 +53,15 @@ class BaseProvider(ABC):
 
     def __init__(self, model: str) -> None:
         self.model = model
+
+    def close(self) -> None:
+        """Release any underlying HTTP resources (idempotent)."""
+
+    def __enter__(self) -> BaseProvider:
+        return self
+
+    def __exit__(self, *exc_info: object) -> None:
+        self.close()
 
     @abstractmethod
     def chat(
@@ -106,12 +117,16 @@ class OllamaProvider(BaseProvider):
         self.base_url = host
         self._client = httpx.Client(base_url=host, timeout=timeout, transport=transport)
 
+    def close(self) -> None:
+        self._client.close()
+
     def chat(
         self,
         messages: list[dict],
         tools: list[dict] | None = None,
         temperature: float = 0.2,
     ) -> ChatResponse:
+        t0 = time.perf_counter()
         body: dict = {
             "model": self.model,
             "messages": messages,
@@ -175,7 +190,8 @@ class OllamaProvider(BaseProvider):
                 )
 
         content = "".join(content_parts) or None
-        return ChatResponse(content=content, tool_calls=tool_calls)
+        latency_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+        return ChatResponse(content=content, tool_calls=tool_calls, latency_ms=latency_ms)
 
 
 class OpenAICompatProvider(BaseProvider):
@@ -189,6 +205,7 @@ class OpenAICompatProvider(BaseProvider):
     ) -> None:
         super().__init__(model)
         self.base_url = base_url
+        self._timeout_s = float(timeout)
         self._client = httpx.Client(
             base_url=base_url,
             timeout=timeout,
@@ -196,12 +213,16 @@ class OpenAICompatProvider(BaseProvider):
             headers={"Authorization": f"Bearer {api_key}"},
         )
 
+    def close(self) -> None:
+        self._client.close()
+
     def chat(
         self,
         messages: list[dict],
         tools: list[dict] | None = None,
         temperature: float = 0.2,
     ) -> ChatResponse:
+        t0 = time.perf_counter()
         body: dict = {
             "model": self.model,
             "messages": messages,
@@ -216,6 +237,11 @@ class OpenAICompatProvider(BaseProvider):
         for attempt in range(max_retries + 1):
             try:
                 response = self._client.post("/chat/completions", json=body)
+            except httpx.TimeoutException as exc:
+                raise ProviderUnavailable(
+                    f"{self.model} unreachable (timed out after {self._timeout_s:.0f}s — "
+                    f"upstream endpoint stalled or overloaded): {exc}"
+                ) from exc
             except httpx.HTTPError as exc:
                 raise ProviderUnavailable(f"{self.model} unreachable: {exc}") from exc
             if response.status_code in (429, 502, 503, 504) and attempt < max_retries:
@@ -270,7 +296,21 @@ class OpenAICompatProvider(BaseProvider):
                     id=str(call.get("id") or "") or f"call_{index}",
                 )
             )
-        return ChatResponse(content=message.get("content"), tool_calls=calls)
+        raw_usage = payload.get("usage") if isinstance(payload, dict) else None
+        usage: dict[str, int] | None = None
+        if isinstance(raw_usage, dict):
+            usage = {
+                "prompt_tokens": int(raw_usage.get("prompt_tokens") or 0),
+                "completion_tokens": int(raw_usage.get("completion_tokens") or 0),
+                "total_tokens": int(raw_usage.get("total_tokens") or 0),
+            }
+        latency_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+        return ChatResponse(
+            content=message.get("content"),
+            tool_calls=calls,
+            usage=usage,
+            latency_ms=latency_ms,
+        )
 
     def assistant_tool_message(
         self, content: str | None, calls: list[ToolCall]

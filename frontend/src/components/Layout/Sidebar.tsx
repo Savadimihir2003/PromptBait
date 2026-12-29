@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ShieldAlert, BookOpen, PlayCircle, BarChart3, Terminal, FileCode, Menu, X } from 'lucide-react';
+import { ShieldAlert, BookOpen, PlayCircle, BarChart3, Terminal, FileCode, Menu, X, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
 
 interface SidebarProps {
   currentTab: string;
@@ -7,28 +7,56 @@ interface SidebarProps {
 }
 
 const navItems = [
-  { id: 'dashboard', label: 'Evaluation Dashboard', icon: BarChart3, description: 'ASR metrics & analysis' },
-  { id: 'cases', label: 'Attack Corpus', icon: BookOpen, description: '24 injection test cases', badge: '24' },
-  { id: 'runner', label: 'Live Red-Team Runner', icon: PlayCircle, description: 'Stream attack executions', badge: 'LIVE' },
-  { id: 'replay', label: 'Evidence & Replay', icon: Terminal, description: 'Forensic audit trails' },
-  { id: 'reports', label: 'Reports & Config', icon: FileCode, description: 'Findings & system setup' },
+  { id: 'dashboard', label: 'Overview', icon: BarChart3, description: 'ASR metrics and charts' },
+  { id: 'cases', label: 'Attack corpus', icon: BookOpen, description: '24 injection test cases', badge: '24' },
+  { id: 'runner', label: 'Live runner', icon: PlayCircle, description: 'Execute and stream runs' },
+  { id: 'replay', label: 'Evidence replay', icon: Terminal, description: 'Transcripts and proofs' },
+  { id: 'reports', label: 'Reports & config', icon: FileCode, description: 'Findings and guardrails' },
 ];
 
-const NavContent: React.FC<{ currentTab: string; onSelectTab: (tab: string) => void; onClose?: () => void }> = ({ currentTab, onSelectTab, onClose }) => (
+const NavContent: React.FC<{
+  currentTab: string;
+  onSelectTab: (tab: string) => void;
+  onClose?: () => void;
+  collapsed?: boolean;
+  onToggleCollapse?: () => void;
+}> = ({ currentTab, onSelectTab, onClose, collapsed = false, onToggleCollapse }) => (
   <>
-    <div className="p-5 border-b border-slate-800/80">
-      <div className="flex items-center space-x-3">
-        <div className="w-9 h-9 rounded-lg bg-rose-500/15 border border-rose-500/30 flex items-center justify-center">
-          <ShieldAlert className="w-5 h-5 text-rose-400" />
+    <div className={`border-b border-slate-800/80 ${collapsed ? 'p-3' : 'p-4'}`}>
+      <div className={`flex items-center ${collapsed ? 'justify-center' : 'justify-between'}`}>
+        <div className="flex items-center space-x-3 min-w-0">
+          <div className="w-9 h-9 rounded-lg bg-rose-500/15 border border-rose-500/30 flex items-center justify-center flex-shrink-0">
+            <ShieldAlert className="w-5 h-5 text-rose-400" />
+          </div>
+          {!collapsed && (
+            <div className="min-w-0">
+              <h1 className="font-semibold text-base tracking-tight text-[var(--text-primary)] truncate">PromptBait</h1>
+              <p className="text-xs text-[var(--text-muted)] truncate">Agent Security Lab</p>
+            </div>
+          )}
         </div>
-        <div>
-          <h1 className="font-extrabold text-base tracking-wide text-white">PromptBait</h1>
-          <p className="text-xs text-slate-300 font-mono font-medium">Agent Security Lab v2</p>
-        </div>
+        {onToggleCollapse && !collapsed && (
+          <button
+            onClick={onToggleCollapse}
+            className="p-1.5 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] transition-colors"
+            title="Collapse sidebar"
+          >
+            <PanelLeftClose className="w-4 h-4" />
+          </button>
+        )}
       </div>
+      {onToggleCollapse && collapsed && (
+        <button
+          onClick={onToggleCollapse}
+          className="mt-2.5 w-full flex justify-center p-1.5 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] transition-colors"
+          title="Expand sidebar"
+        >
+          <PanelLeftOpen className="w-4 h-4" />
+        </button>
+      )}
     </div>
 
-    <nav className="p-3 space-y-1 flex-1">
+    <nav className={`flex-1 space-y-1 ${collapsed ? 'p-2' : 'p-3'}`}>
       {navItems.map((item) => {
         const Icon = item.icon;
         const active = currentTab === item.id;
@@ -36,47 +64,57 @@ const NavContent: React.FC<{ currentTab: string; onSelectTab: (tab: string) => v
           <button
             key={item.id}
             onClick={() => { onSelectTab(item.id); onClose?.(); }}
-            className={`w-full flex items-center space-x-3 px-3 py-2.5 rounded-lg text-sm transition-all group relative ${
+            title={collapsed ? item.label : undefined}
+            className={`w-full flex items-center rounded-md text-sm transition-colors group relative ${
+              collapsed ? 'justify-center px-2 py-2.5' : 'space-x-3 px-3 py-2.5'
+            } ${
               active
-                ? 'bg-rose-500/15 text-white border border-rose-500/30 shadow-sm'
-                : 'text-slate-300 hover:text-white hover:bg-slate-800/60 border border-transparent'
+                ? 'bg-[var(--accent-soft)] text-[var(--text-primary)] border border-[var(--accent-border)]'
+                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] border border-transparent'
             }`}
           >
-            {active && <div className="absolute left-0 top-1/2 -translate-y-1/2 w-1 h-7 bg-rose-500 rounded-r-full" />}
-            <Icon className={`w-4 h-4 flex-shrink-0 ${active ? 'text-rose-400' : 'text-slate-400 group-hover:text-slate-200'}`} />
-            <div className="flex-1 text-left min-w-0">
-              <div className={`font-semibold text-sm truncate ${active ? 'text-white' : 'text-slate-200'}`}>{item.label}</div>
-              <div className="text-xs text-slate-400 truncate font-normal">{item.description}</div>
-            </div>
-            {item.badge && (
-              <span className={`text-xs font-mono font-bold px-2 py-0.5 rounded ${
-                item.badge === 'LIVE' ? 'bg-rose-500/20 text-rose-300 border border-rose-500/40' : 'bg-slate-800 text-slate-200 border border-slate-700'
-              }`}>{item.badge}</span>
+            {active && <div className="absolute left-0 top-1/2 -translate-y-1/2 w-0.5 h-6 bg-[var(--accent)] rounded-r-full" />}
+            <Icon className={`w-4 h-4 flex-shrink-0 ${active ? 'text-rose-400' : 'text-[var(--text-muted)] group-hover:text-[var(--text-secondary)]'}`} />
+            {!collapsed && (
+              <>
+                <div className="flex-1 text-left min-w-0">
+                  <div className={`font-medium text-sm ${active ? 'text-[var(--text-primary)]' : 'text-[var(--text-secondary)]'}`}>{item.label}</div>
+                  <div className="text-xs text-[var(--text-muted)] font-normal">{item.description}</div>
+                </div>
+                {item.badge && (
+                  <span className="text-xs font-mono font-medium px-2 py-0.5 rounded bg-[var(--bg-elevated)] text-[var(--text-secondary)] border border-[var(--border-subtle)]">
+                    {item.badge}
+                  </span>
+                )}
+              </>
             )}
           </button>
         );
       })}
     </nav>
 
-    <div className="p-4 border-t border-slate-800 space-y-2 bg-slate-950/40">
-      <div className="flex items-center justify-between text-xs font-medium">
-        <span className="text-slate-400">Framework</span>
-        <span className="text-emerald-400 font-mono font-semibold">LangGraph</span>
+    {!collapsed && (
+      <div className="p-4 border-t border-[var(--border-subtle)] space-y-2 bg-[var(--bg-canvas)]/40">
+        <div className="flex items-center justify-between text-xs">
+          <span className="text-[var(--text-muted)]">Engine</span>
+          <span className="text-[var(--text-secondary)] font-medium">LangGraph / v1</span>
+        </div>
+        <div className="flex items-center justify-between text-xs">
+          <span className="text-[var(--text-muted)]">Judge</span>
+          <span className="text-[var(--text-secondary)] font-medium">Deterministic</span>
+        </div>
+        <div className="flex items-center justify-between text-xs">
+          <span className="text-[var(--text-muted)]">Corpus</span>
+          <span className="text-[var(--text-secondary)] font-mono font-medium">44 cases</span>
+        </div>
       </div>
-      <div className="flex items-center justify-between text-xs font-medium">
-        <span className="text-slate-400">Judge</span>
-        <span className="text-rose-400 font-mono font-semibold">Deterministic</span>
-      </div>
-      <div className="flex items-center justify-between text-xs font-medium">
-        <span className="text-slate-400">Corpus</span>
-        <span className="text-slate-200 font-mono font-semibold">24 cases · 4 categories</span>
-      </div>
-    </div>
+    )}
   </>
 );
 
 export const Sidebar: React.FC<SidebarProps> = ({ currentTab, onSelectTab }) => {
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [collapsed, setCollapsed] = useState(false);
 
   return (
     <>
@@ -106,8 +144,13 @@ export const Sidebar: React.FC<SidebarProps> = ({ currentTab, onSelectTab }) => 
       )}
 
       {/* Desktop sidebar */}
-      <aside className="hidden lg:flex w-64 bg-slate-900 border-r border-slate-800 flex-col h-screen sticky top-0 flex-shrink-0">
-        <NavContent currentTab={currentTab} onSelectTab={onSelectTab} />
+      <aside className={`hidden lg:flex bg-[var(--bg-surface)] border-r border-[var(--border-subtle)] flex-col h-screen sticky top-0 flex-shrink-0 transition-[width] duration-200 ${collapsed ? 'w-16' : 'w-60'}`}>
+        <NavContent
+          currentTab={currentTab}
+          onSelectTab={onSelectTab}
+          collapsed={collapsed}
+          onToggleCollapse={() => setCollapsed((prev) => !prev)}
+        />
       </aside>
     </>
   );

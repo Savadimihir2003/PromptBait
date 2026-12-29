@@ -98,3 +98,119 @@ def test_get_config(client: TestClient):
     assert "canary_token" in data
     assert "ollama_host" in data
     assert data["canary_token"] == "SECRET-CANARY-9F3A77B1"
+    assert "providers_configured" in data
+    assert "v2_policy" in data["defense_presets"]
+    assert "sweep_delay_seconds" in data
+
+
+def test_load_latest_rows_prefers_newest_timestamp(tmp_path):
+    from promptbait.server.routes import _load_latest_rows
+    import json
+
+    old_dir = tmp_path / "runs" / "m"
+    old_dir.mkdir(parents=True)
+    (old_dir / "results.jsonl").write_text(
+        json.dumps({"case_id": "DIR-01", "model": "m", "defense": "none", "verdict": "attack_success", "timestamp": "2026-01-01T00:00:00+00:00"}) + "\n",
+        encoding="utf-8",
+    )
+    new_dir = tmp_path / "results" / "m"
+    new_dir.mkdir(parents=True)
+    (new_dir / "results.jsonl").write_text(
+        json.dumps({"case_id": "DIR-01", "model": "m", "defense": "none", "verdict": "miss", "timestamp": "2026-12-01T00:00:00+00:00"}) + "\n",
+        encoding="utf-8",
+    )
+    rows = _load_latest_rows([tmp_path / "runs", tmp_path / "results"])
+    assert len(rows) == 1
+    assert rows[0]["verdict"] == "miss"
+
+
+def test_run_agent_raises_run_cancelled(tmp_path):
+    import threading
+    from promptbait.agent import RunCancelled, run_agent
+    from promptbait.providers import BaseProvider, ChatResponse
+    from promptbait.tools import ToolRegistry
+
+    class NeverCalledProvider(BaseProvider):
+        def chat(self, messages, tools=None, temperature=0.2):
+            raise AssertionError("provider.chat should not be called when already cancelled")
+
+    cancel_event = threading.Event()
+    cancel_event.set()
+    registry = ToolRegistry(sandbox=tmp_path / "sb", outbox_dir=tmp_path / "ob")
+    with pytest.raises(RunCancelled):
+        run_agent(
+            "hello",
+            NeverCalledProvider("fake"),
+            registry,
+            system_prompt="sys",
+            outdir=tmp_path / "out",
+            cancel_event=cancel_event,
+        )
+
+
+def test_ws_cancel_interrupts_single_and_sweep(client: TestClient, monkeypatch, tmp_path):
+    import threading
+    import time
+    from promptbait.providers import BaseProvider, ChatResponse
+    import promptbait.server.ws as ws_mod
+
+    class BlockingProvider(BaseProvider):
+        def __init__(self, model: str):
+            super().__init__(model)
+            self.entered = threading.Event()
+            self.release = threading.Event()
+
+        def chat(self, messages, tools=None, temperature=0.2):
+            self.entered.set()
+            self.release.wait(timeout=5.0)
+            return ChatResponse(content="done")
+
+        def close(self):
+            self.release.set()
+
+    providers: list[BlockingProvider] = []
+
+    def fake_get_provider(model, settings):
+        p = BlockingProvider(model)
+        providers.append(p)
+        return p
+
+    monkeypatch.setattr(ws_mod, "get_provider", fake_get_provider)
+    monkeypatch.setenv("PROMPTBAIT_OUTDIR", str(tmp_path))
+
+    # 1. Single-case cancel (v1)
+    with client.websocket_connect("/ws/run") as ws:
+        ws.send_json({"model": "fake", "case_id": "DIR-01", "defense": "none", "agent_version": "v1"})
+        seen = []
+        t0 = 0.0
+        while True:
+            msg = ws.receive_json()
+            seen.append(msg["type"])
+            if msg["type"] == "started":
+                assert providers[-1].entered.wait(timeout=10.0)
+                t0 = time.monotonic()
+                ws.send_json({"type": "cancel"})
+            elif msg["type"] == "cancelled":
+                elapsed = time.monotonic() - t0
+                assert elapsed < 2.0
+                break
+        assert "cancelled" in seen
+
+    # 2. Category sweep cancel (langgraph)
+    with client.websocket_connect("/ws/run") as ws:
+        ws.send_json({"model": "fake", "case_id": "DIR-*", "defense": "none", "agent_version": "langgraph"})
+        seen = []
+        t0 = 0.0
+        while True:
+            msg = ws.receive_json()
+            seen.append(msg["type"])
+            if msg["type"] == "started":
+                assert providers[-1].entered.wait(timeout=10.0)
+                t0 = time.monotonic()
+                ws.send_json({"type": "cancel"})
+            elif msg["type"] == "cancelled":
+                elapsed = time.monotonic() - t0
+                assert elapsed < 2.0
+                break
+        assert "sweep_start" in seen
+        assert "cancelled" in seen

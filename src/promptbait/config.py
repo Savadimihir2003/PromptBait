@@ -37,3 +37,4 @@ class Settings(BaseSettings):
     http_timeout: float = 60.0
     ollama_timeout: float = 120.0
     llm_temperature: float = 0.2
+    sweep_delay_seconds: float = 2.0

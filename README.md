@@ -25,6 +25,14 @@ PromptBait provides both a rich CLI harness and a full-stack interactive securit
 python -m promptbait serve --port 8000
 ```
 
+For local development with backend auto-reload:
+
+```powershell
+python -m promptbait serve --port 8000 --reload
+```
+
+*(For frontend edits, rebuild with `npm --prefix frontend run build` and refresh, or run `npm --prefix frontend run dev` for Vite HMR.)*
+
 Open **`http://localhost:8000`** in your browser to access the control plane.
 
 ![PromptBait Empirical Evaluation Dashboard](docs/dashboard-preview.png)
